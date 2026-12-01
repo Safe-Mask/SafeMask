@@ -9,7 +9,7 @@
 
 **Proteção Inteligente de Dados Sensíveis com IA**
 
-Detecte e censure automaticamente informações confidenciais em documentos, garantindo conformidade total com a LGPD e segurança de dados.
+Detecte e censure informações em PDFs para reduzir riscos de exposição. Projeto acadêmico em validação; não certifica conformidade com a LGPD nem garante detecção integral.
 
 [![Python](https://img.shields.io/badge/Python-3.12-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009485?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -24,20 +24,24 @@ Detecte e censure automaticamente informações confidenciais em documentos, gar
 
 ---
 
-## � Acesso Rápido
+## Acesso Rápido
 
-| Serviço | URL | Status |
-|---------|-----|--------|
-| 🌐 **Frontend (Vercel)** | [https://safe-mask.vercel.app](https://safe-mask.vercel.app) | ✅ Online |
-| 🔙 **Backend (Render)** | [https://safemask-backend.onrender.com](https://safemask-backend.onrender.com) | ✅ Online |
-| 🗄️ **API Docs** | [https://safemask-backend.onrender.com/docs](https://safemask-backend.onrender.com/docs) | ✅ Online |
-| 💾 **Database (Neon)** | PostgreSQL Serverless | ✅ Conectado |
+| Serviço no ambiente local | URL |
+| --- | --- |
+| Frontend (Docker Compose) | http://localhost:8080 |
+| Backend | http://localhost:8000 |
+| API Docs | http://localhost:8000/docs |
+| Banco | PostgreSQL 15 (volume local do Compose) |
+
+O roteiro recomendado para a demonstração é [Como testar](documentation/como-testar.md).
+A distribuição em servidor próprio é a direção indicada em [PLANO_SERVIDOR.md](PLANO_SERVIDOR.md).
+As configurações históricas de Render/Vercel/Neon ainda existem no repositório; a disponibilidade dos serviços externos não foi verificada nesta revisão.
 
 ---
 
 ## �📖 Índice
 
-- [Acesso Rápido](#-acesso-rápido)
+- [Acesso Rápido](#acesso-rápido)
 - [Visão Geral](#-visão-geral)
 - [5W do Projeto](#-5w-do-projeto)
 - [Stack Tecnológico](#-stack-tecnológico)
@@ -59,7 +63,7 @@ SafeMask é uma plataforma full-stack especializada em proteção de dados sens�
 - **Detecção de Dados Sensíveis**: Identificação automática de informações confidenciais
 - **Censura Automática**: Mascaramento inteligente de dados sensíveis
 - **Autenticação JWT**: Sistema robusto com tokens JWT e bcrypt
-- **Conformidade LGPD**: Proteção de dados pessoais conforme legislação
+- **Privacidade**: Recursos que podem apoiar medidas de proteção de dados; o uso real exige validação técnica e jurídica.
 
 ---
 
@@ -70,7 +74,7 @@ SafeMask é uma plataforma full-stack especializada em proteção de dados sens�
 | **What (O quê?)** | O SafeMask é uma plataforma web que detecta e censura automaticamente dados sensíveis em documentos usando IA. |
 | **Why (Por quê?)** | Para reduzir riscos de vazamento de informações confidenciais, proteger dados pessoais e apoiar a conformidade com a LGPD. |
 | **Who (Quem?)** | Usuários, equipes e organizações que precisam armazenar, analisar, compartilhar ou tratar documentos com informações sensíveis. |
-| **Where (Onde?)** | Em ambiente web, com frontend hospedado na Vercel, backend FastAPI no Render e banco PostgreSQL serverless na Neon. |
+| **Where (Onde?)** | Ambiente web em servidor da empresa; para demonstração, frontend, FastAPI e PostgreSQL via Docker Compose local. |
 | **When (Quando?)** | Durante o fluxo de upload, análise, armazenamento e compartilhamento de documentos, especialmente antes de disponibilizar arquivos a terceiros. |
 
 ---
@@ -81,8 +85,8 @@ SafeMask é uma plataforma full-stack especializada em proteção de dados sens�
 - **FastAPI 0.115** (Framework web assíncrono)
 - **Python 3.12** (Linguagem principal)
 - **SQLAlchemy 2.0** (ORM)
-- **PostgreSQL** (via Neon - serverless)
-- **JWT + Bcrypt** (Autenticação e criptografia)
+- **PostgreSQL 15** (local via Compose; compatibilidade com URL PostgreSQL externa)
+- **JWT assinado + bcrypt** (autenticação e hash de senha, não criptografia dos PDFs)
 - **Pydantic 2.0** (Validação de dados)
 
 ### Frontend
@@ -91,149 +95,80 @@ SafeMask é uma plataforma full-stack especializada em proteção de dados sens�
 - **JavaScript Vanilla** (Interatividade) 
 
 ### Deployment
-- **Neon** (PostgreSQL serverless - Database)
-- **Vercel** (Frontend estático)
-- **Render** (Backend FastAPI)
+- **Docker Compose**: PostgreSQL, API e nginx para as telas.
+- **Render/Vercel/Neon**: caminhos históricos, não necessários para a demonstração local.
 
 ---
 
 ## 📁 Estrutura do Projeto
 
-```
+```text
 SafeMask/
-├── index.html
 ├── README.md
-├── render.yaml
-├── requirements.txt
-├── AI_model/
-│   ├── create_admin.py
-│   ├── models.py
-│   ├── reset_db.py
-│   ├── scanner.py
-│   ├── README.md
-│   ├── requirements.txt
-│   └── app/
-│       ├── database.py
-│       ├── main.py
-│       ├── core/
-│       │   ├── auth.py
-│       │   ├── current_user.py
-│       │   └── security.py
-│       ├── models/
-│       │   ├── __init__.py
-│       │   ├── documentos.py
-│       │   └── usuario.py
-│       ├── routes/
-│       │   └── auth.py
-│       └── schemas/
-│           ├── documento.py
-│           └── usuario.py
-│
+├── PLANO_SERVIDOR.md
+├── docker-compose.yml
 ├── backend/
-│   ├── requirements.txt
-│   ├── uploads/
-│   └── app/
-│       ├── database.py
-│       ├── main.py
-│       ├── core/
-│       │   ├── auth.py
-│       │   ├── current_user.py
-│       │   ├── email.py
-│       │   └── security.py
-│       ├── models/
-│       │   ├── __init__.py
-│       │   ├── cargo.py
-│       │   ├── dado_sensivel.py
-│       │   ├── documentos.py
-│       │   ├── equipe.py
-│       │   ├── log_auditoria.py
-│       │   ├── usuario_equipe.py
-│       │   └── usuario.py
-│       ├── routes/
-│       │   ├── auth.py
-│       │   ├── dashboard.py
-│       │   ├── documentos.py
-│       │   └── equipes.py
-│       └── schemas/
-│           ├── auth.py
-│           ├── documento.py
-│           ├── equipe.py
-│           ├── usuario_equipe.py
-│           └── usuario.py
-│
-├── documentation/
-│   ├── Daily Scrum/
-│   └── PDF/
-│
-└── frontend/
-   ├── css/
-   │   ├── dashboard.css
-   │   ├── loading.css
-   │   ├── login.css
-   │   ├── styles.css
-   │   ├── documentos/
-   │   │   ├── censurados.css
-   │   │   ├── censurar.css
-   │   │   └── descensura.css
-   │   └── equipes/
-   │       └── equipes.css
-   ├── html/
-   │   ├── dashboard.html
-   │   ├── auth/
-   │   │   ├── cadastro.html
-   │   │   ├── esqueci_senha.html
-   │   │   ├── login.html
-   │   │   └── reset_password.html
-   │   ├── documentos/
-   │   │   ├── censurados.html
-   │   │   ├── censurar.html
-   │   │   └── descensura.html
-   │   └── equipes/
-   │       ├── detalhe.html
-   │       └── equipes.html
-   ├── images/
-   └── js/
-      ├── cadastro.js
-      ├── dashboard.js
-      ├── loading.js
-      ├── login.js
-      ├── script.js
-      ├── auth/
-      │   ├── esqueci_senha.js
-      │   └── reset_password.js
-      ├── documentos/
-      │   ├── censurados.js
-      │   ├── censurar.js
-      │   └── descensura.js
-      └── equipes/
-         ├── detalhe.js
-         └── equipes.js
+│   ├── Dockerfile
+│   ├── requirements.txt, requirements-dev.txt, requirements-ia.txt
+│   ├── app/        # API, modelos, autorização, armazenamento e tarefas
+│   ├── scanner/    # detecção local, OCR e tarjas
+│   ├── tests/      # testes automatizados
+│   └── tests_interface/
+├── frontend/       # HTML, CSS e JavaScript
+├── documentation/  # roteiro, decisões e guias operacionais
+├── docker/
+├── scripts/
+└── index.html
 ```
+
+---
+
+## Escopo da entrega e Gemini
+
+**Estado da revisão (main `4f50bd1`, 01/12/2026):** o scanner existente usa padrões
+(regex), validadores e OCR Tesseract em português; NER local é opcional quando
+pesos e dependências estão instalados. O Compose padrão não inclui NER.
+O repositório não contém um cliente Gemini, SDK Gemini, rota de integração ou
+variável de configuração Gemini implementada. Portanto, a demonstração atual é
+local e não valida chamada à API Gemini.
+
+**Direção do MVP:** avaliar a integração por API (issue [#86](https://github.com/Safe-Mask/SafeMask/issues/86)).
+Na modalidade gratuita, somente documentos inteiramente fictícios poderão ser
+usados. Antes de habilitar qualquer chamada externa, revisar o provedor,
+credenciais no servidor, tratamento de erros, mapeamento das detecções nas
+páginas e remoção efetiva do conteúdo.
+
+Veja [decisão de uso seguro do Gemini](documentation/decisoes/uso-seguro-gemini.md)
+para critérios de aceite, limites e condição de uso real. Nunca envie dados
+pessoais, documentos de clientes, segredos ou arquivos reais para a demonstração.
+A criptografia em repouso (#132), integridade antes da entrega (#280),
+recuperação de fila (#282), interface de lote (#283), validação efetiva das
+tarjas incluindo Gemini (#284) e instalação com administrador único (#285)
+continuam pendências até validação.
 
 ---
 
 ## 🚀 Instalação Local
 
-> **Atalho com Docker (5 minutos):** com o Docker Desktop aberto, `docker compose up -d --build --wait` sobe Postgres, API e telas (telas em `http://localhost:8080`, API em `http://localhost:8000`), e `docker compose run --rm api python -m app.tarefas.popular_demo` cria contas, equipe e documentos fictícios, com a senha mostrada só no terminal. Roteiro completo em [`documentation/como-testar.md`](documentation/como-testar.md).
+> **Atalho com Docker (5 minutos):** com o Docker Desktop aberto, `docker compose -p safemask-demo up -d --build --wait` sobe Postgres, API e telas (telas em `http://localhost:8080`, API em `http://localhost:8000`), e `docker compose -p safemask-demo run --rm api python -m app.tarefas.popular_demo` cria contas, equipe e documentos fictícios, com a senha mostrada só no terminal. Roteiro completo em [`documentation/como-testar.md`](documentation/como-testar.md).
 
-> ℹ️ **O projeto já está em produção!** Use esta seção apenas para desenvolvimento local.
+> Use um ambiente local descartável e dados fictícios. Não conecte a demonstração ao banco de produção.
 
 ### Pré-requisitos
 
-- **Python** >= 3.9
-- **pip** >= 21.0
-- PostgreSQL local ou Neon database (opcional para dev)
+- Docker com Compose (caminho recomendado, inclui Python, PostgreSQL e OCR no ambiente).
+- Para instalação manual: Python 3.12, pip, PostgreSQL 15 e Tesseract com idioma português para PDFs digitalizados.
 
 ### Passo 1: Clone o repositório
 
 ```bash
-git clone https://github.com/yourusername/SafeMask.git
+git clone https://github.com/Safe-Mask/SafeMask.git
 cd SafeMask
 ```
 
 ### Passo 2: Configure o Banco de Dados
 
-**Opção A: Neon (Recomendado para Produção)**
+**Opção A: PostgreSQL externo (ambiente de teste separado, opcional)**
 
 1. Acesse [https://neon.tech/](https://neon.tech/)
 2. Crie uma conta gratuita
@@ -245,10 +180,10 @@ cd SafeMask
 ```bash
 # Com Docker:
 docker run --name safemask-postgres \
-  -e POSTGRES_PASSWORD=password \
-  -e POSTGRES_USER=user \
+  -e POSTGRES_PASSWORD=senha_de_teste \
+  -e POSTGRES_USER=usuario_de_teste \
   -e POSTGRES_DB=safemask_db \
-  -p 5432:5432 -d postgres:15
+  -p 127.0.0.1:5432:5432 -d postgres:15
 
 # Ou instale PostgreSQL localmente
 ```
@@ -273,9 +208,10 @@ pip install -r requirements.txt
 
 # ATENÇÃO: para rodar a rede neural (NER) localmente, instale também as
 # dependências de IA. Elas ficam separadas de propósito: no Render Free
-# (1 GB de disco) só a base é instalada, e o scanner roda em modo regex-only.
+# (1 GB de disco) só a base é instalada, sem NER; regex, validadores e
+# OCR (quando instalado) continuam disponíveis.
 # Detalhes em backend/requirements-ia.txt e backend/scanner/scanner.py.
-pip install -r requirements-ia.txt
+# pip install -r requirements-ia.txt
 
 # Crie arquivo .env
 # Windows:
@@ -284,10 +220,10 @@ type nul > .env
 touch .env
 ```
 
-**Configure o .env com estas 2 variáveis apenas:**
+**Configure o .env com as variáveis obrigatórias para PostgreSQL e assinatura JWT:**
 
 ```env
-DATABASE_URL=postgresql://seu_usuario:sua_senha@seu_host/seu_banco?sslmode=require
+DATABASE_URL=postgresql://usuario_de_teste:senha_de_teste@localhost:5432/safemask_db
 SECRET_KEY=gere-uma-chave-aleatoria-forte-aqui
 ```
 
@@ -305,17 +241,12 @@ SAFEMASK_PASTA_UPLOADS=/srv/safemask/uploads
 
 Caminho relativo parte de `backend/`. Os arquivos são localizados pelo nome dentro dessa pasta, então mover a pasta inteira não exige alterar o banco. Detalhes em `documentation/decisoes/armazenamento-dos-arquivos.md`.
 
-**Exemplo com Neon:**
-
-```env
-DATABASE_URL=postgresql://neon_user:abc123@ep-cool-cloud-123456.neon.tech/safemask_db?sslmode=require
-SECRET_KEY=kX9pL2mN4oJ8vZ5qR3tU6w7eY1aBcD9fGhIkL0mNoPqRsTuVwXyZ
-```
+Não reutilize segredos de exemplo. Nunca versionar `.env`, tokens ou chaves. No Compose, a chave JWT pode ser gerada no volume `segredos`; fora do desenvolvimento, configure uma chave forte pelo ambiente.
 
 **Teste o Backend:**
 
 ```bash
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 - API em: `http://localhost:8000`
@@ -324,8 +255,7 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 > O scanner carrega a IA automaticamente quando existem os pesos em
 > `backend/scanner/safemask-ner/model.safetensors`. Sem os pesos, ele degrada
-> para detecção apenas por regex (log de aviso no boot) — mesmo comportamento
-> do ambiente de produção.
+> para regex, validadores e OCR (quando instalado), sem NER — comportamento do Compose padrão.
 
 ### Passo 4: Configure o Frontend
 
@@ -336,7 +266,7 @@ pasta `frontend/`):
 
 ```bash
 # Da raiz do repositório:
-python -m http.server 8080
+python -m http.server 8080 --bind 127.0.0.1
 
 # Ou use Live Server do VS Code na raiz do repositório (porta 5501 etc.)
 ```
@@ -397,8 +327,8 @@ uvicorn app.main:app --reload
 ### Frontend com Live Server
 
 ```bash
-cd frontend
-python -m http.server 8080
+# Da raiz do repositório (somente em desenvolvimento local):
+python -m http.server 8080 --bind 127.0.0.1
 ```
 
 ### Database Operations
@@ -407,18 +337,12 @@ python -m http.server 8080
 # No terminal da pasta backend (venv ativado)
 python
 
-# Dentro do Python:
-from app.database import engine
+# Dentro do Python, somente em banco fictício de laboratório:
+from app.database import SessionLocal
 from app.models.usuario import Usuario
-from sqlalchemy.orm import sessionmaker
 
-SessionLocal = sessionmaker(bind=engine)
-session = SessionLocal()
-
-# Consultar
-usuarios = session.query(Usuario).all()
-for u in usuarios:
-    print(u.email)
+with SessionLocal() as session:
+    print(session.query(Usuario).count())
 ```
 
 ---
@@ -452,7 +376,7 @@ No PowerShell, defina `$env:SAFEMASK_TESTE_INTERFACE=1` antes. Para usar o Edge 
 - ✅ Hash de Senhas: Bcrypt + passlib
 - ✅ JWT: Tokens com expiração de 120 minutos
 - ✅ CORS: Middleware configurado
-- ✅ SQL Injection: Prevenido com ORM (SQLAlchemy)
+- ✅ Consultas do ORM SQLAlchemy; o uso de ORM não é garantia contra todas as formas de injeção.
 
 ### Recomendações para Produção
 
@@ -463,11 +387,11 @@ No PowerShell, defina `$env:SAFEMASK_TESTE_INTERFACE=1` antes. Para usar o Edge 
 
 2. **Use HTTPS sempre**
 
-3. **Implemente Rate Limiting** para login
+3. **Valide os limites de login** e proteções de rede antes de publicar (há limite de tentativas no backend).
 
 4. **Configure logs** adequados
 
-5. **Faça backups** regulares do banco
+5. **Planeje backups coordenados** do banco, dos PDFs e dos segredos, com teste de restauração: [guia operacional](documentation/operacao/recuperacao-operacional.md).
 
 6. **Mantenha dependências atualizadas**
    ```bash
@@ -478,7 +402,11 @@ No PowerShell, defina `$env:SAFEMASK_TESTE_INTERFACE=1` antes. Para usar o Edge 
 
 ## 🚀 Deploy
 
+> As instruções de cloud abaixo descrevem o fluxo legado; o alvo atual é servidor próprio. Não publique a `main` para testar documentação: existe um workflow de deploy no push para essa branch. Para publicação controlada e reversão, consulte [estratégia de rollback](documentation/operacao/rollback-por-versao.md).
+
 ### Frontend (Vercel)
+
+**Referência histórica; não executar para a demonstração local.**
 
 **Pré-requisitos:**
 - Conta em [Vercel.com](https://vercel.com/)
@@ -486,10 +414,7 @@ No PowerShell, defina `$env:SAFEMASK_TESTE_INTERFACE=1` antes. Para usar o Edge 
 
 **Passos:**
 
-1. **Push para GitHub**
-   ```bash
-   git push origin main
-   ```
+1. **Após aprovação e validação da release**, integrar as mudanças pelo fluxo acordado pela equipe. Qualquer push para `main` pode disparar o deploy.
 
 2. **Acesse Vercel Dashboard**
    - [https://vercel.com/dashboard](https://vercel.com/dashboard)
@@ -514,7 +439,7 @@ No PowerShell, defina `$env:SAFEMASK_TESTE_INTERFACE=1` antes. Para usar o Edge 
 > preciso configurar `REACT_APP_API_URL` (o frontend não usa variáveis de
 > ambiente).
 
-### Backend (Render.com - Recomendado)
+### Backend (Render.com — legado)
 
 **Pré-requisitos:**
 - Conta em [Render.com](https://render.com/)
@@ -549,14 +474,28 @@ por hostname (ver acima).
 
 ## 📋 Conformidade LGPD
 
-SafeMask foi desenvolvido seguindo os princípios da LGPD:
+O SafeMask é um protótipo acadêmico de apoio à proteção de dados. A
+autenticação, autorização por equipe/cargo, mascaramento e auditoria são
+controles técnicos existentes; não demonstram, por si só, conformidade legal.
 
-- **Confidencialidade**: Criptografia de dados sensíveis
-- **Transparência**: Usuários sabem quais dados são coletados
-- **Consentimento**: Registro de consentimento no cadastro
-- **Direito ao Esquecimento**: Exclusão de dados de usuários
-- **Portabilidade**: Exportação de dados do usuário
-- **Segurança**: Proteção contra acessos não autorizados
+- **Não há garantia de anonimização irreversível** para todos os PDFs. A revisão
+  humana, o teste de remoção efetiva do conteúdo e o tratamento de falhas são necessários.
+- **Criptografia em repouso não comprovada**: os PDFs originais e derivados são
+  guardados em arquivos locais. O SHA-256 identifica o original; o campo
+  `chave_criptografica` não comprova cifragem. JWT e bcrypt têm outras finalidades.
+- Consentimento, retenção, direitos do titular, portabilidade, segurança de
+  backups e adequação do tratamento exigem avaliação antes de uso real.
+- Na apresentação utilizar apenas dados fictícios. Para Gemini, seguir a
+  [decisão de uso seguro](documentation/decisoes/uso-seguro-gemini.md).
+
+### Documentação técnica para revisão
+
+- [Hierarquia de usuários e permissões (#122)](documentation/decisoes/hierarquia-usuarios.md)
+- [Inventário e diferenças das tabelas (#101)](documentation/decisoes/diferencas-tabelas.md)
+- [Recuperação operacional (#158)](documentation/operacao/recuperacao-operacional.md)
+- [Rollback por versão (#162)](documentation/operacao/rollback-por-versao.md)
+- [Esquema JSON proposto para logs (#146)](documentation/decisoes/esquema-logs-json.md)
+- [Validação local de issues e achado de segurança (#284)](documentation/validacao/issues-validacao-dezembro.md)
 
 ---
 
