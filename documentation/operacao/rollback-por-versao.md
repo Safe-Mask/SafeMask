@@ -1,7 +1,9 @@
 # Estratégia proposta de rollback por versão (#162)
 
 **Referência:** main `4f50bd1`, 01/12/2026.
-**Status:** estratégia documental, ainda sem ensaio operacional (#160, #121).
+**Status:** estratégia documental; [ensaio local de versões compatíveis](../validacao/ensaio-rollback-restauracao.md)
+executado em SQLite. O ensaio operacional em PostgreSQL/Compose continua
+pendente (#160, #121).
 Aprovação do responsável de deploy é obrigatória antes de publicar ou reverter.
 
 ## Princípios
@@ -83,5 +85,6 @@ conforme schema e verificar retorno. Não afetar a instância publicada.
 
 Preencher versão candidata, versão restaurada, commit, horário e ambiente,
 quem autorizou, tipo de rollback, backup, resultado de cada teste e perda de
-dados observada. Registrar falhas e ações corretivas. Até executar o ensaio,
-#160 e #121 permanecem sem comprovação; o runbook não garante disponibilidade.
+dados observada. Registrar falhas e ações corretivas. A evidência do ensaio
+local está no [relatório de validação](../validacao/ensaio-rollback-restauracao.md).
+O exercício operacional permanece pendente; o runbook não garante disponibilidade.

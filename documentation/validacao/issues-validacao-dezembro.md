@@ -75,3 +75,10 @@ Os novos casos estão em
 Nunca usar arquivos reais ou configuração de produção para reproduzir
 os ensaios. A revisão da equipe precede qualquer commit, publicação
 ou encerramento das issues.
+
+## Validação complementar
+
+A rodada seguinte acrescentou [evidências de RBAC e equipes](rbac-perfis-e-equipes.md),
+[planos e medição local de índices](indices-e-consultas.md) e
+[ensaio de rollback/restauro de versões compatíveis](ensaio-rollback-restauracao.md).
+As conclusões de cada relatório são limitadas aos laboratórios executados.

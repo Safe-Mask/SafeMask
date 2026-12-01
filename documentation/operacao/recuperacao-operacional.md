@@ -2,7 +2,9 @@
 
 **Referência:** main `4f50bd1`, 01/12/2026.
 **Status:** runbook proposto, para teste em laboratório e aprovação do responsável.
-Não é evidência de backup configurado ou restauração concluída (#120, #154, #161).
+Um [ensaio de recuperação isolado em SQLite](../validacao/ensaio-rollback-restauracao.md)
+foi executado; não é evidência de backup configurado, periodicidade ou
+restauração PostgreSQL concluída (#120, #154, #161).
 
 ## 1. O que recuperar
 

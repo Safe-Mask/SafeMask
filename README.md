@@ -496,6 +496,9 @@ controles técnicos existentes; não demonstram, por si só, conformidade legal.
 - [Rollback por versão (#162)](documentation/operacao/rollback-por-versao.md)
 - [Esquema JSON proposto para logs (#146)](documentation/decisoes/esquema-logs-json.md)
 - [Validação local de issues e achado de segurança (#284)](documentation/validacao/issues-validacao-dezembro.md)
+- [Evidências de RBAC e perfis por equipe (#235, #87)](documentation/validacao/rbac-perfis-e-equipes.md)
+- [Perfil de índices e consultas críticas (#213)](documentation/validacao/indices-e-consultas.md)
+- [Ensaio de rollback e recuperação local (#160, #161)](documentation/validacao/ensaio-rollback-restauracao.md)
 
 ---
 
