@@ -89,6 +89,13 @@ EMAILS_ENVIADOS: list[dict] = []
 
 
 @pytest.fixture(autouse=True)
+def sem_expurgo_automatico(monkeypatch):
+    """A thread do expurgo da auditoria (#99) usaria o banco de verdade."""
+    monkeypatch.setenv("AUDITORIA_EXPURGO_INTERVALO_HORAS", "0")
+    yield
+
+
+@pytest.fixture(autouse=True)
 def sem_envio_de_email_real(monkeypatch):
     """Impede a suite de chamar o SendGrid de verdade.
 
