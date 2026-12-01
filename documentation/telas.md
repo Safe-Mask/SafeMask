@@ -19,7 +19,7 @@ Levantamento das telas do SafeMask em 11/11/2026 (trazido do PI-III, CAMPUSCEUB/
 | 9 | Descensura | `frontend/html/documentos/descensura.html` | membros, conforme cargo e nível do documento | Baixar a versão parcial ou o original | `GET /documentos/censurados/{id}`, `GET /documentos/{id}/parcial` |
 | 10 | Gerenciar Equipes | `frontend/html/equipes/equipes.html` | supervisor e líder | Ver as equipes e criar uma nova | `GET /equipes/overview`, `GET /equipes/form-data`, `POST /equipes` |
 | 11 | Página da equipe | `frontend/html/equipes/detalhe.html` | membros da equipe | Membros, cargos, documentos e política de níveis; o líder adiciona, remove e muda cargos | `GET /equipes/{id}`, `POST/DELETE/PATCH .../membros`, `GET/PUT .../politica-niveis` |
-| 12 | Histórico de auditoria | `frontend/html/auditoria/historico.html` | supervisor e líder | Consultar e exportar a trilha da equipe | `GET /auditoria`, `GET /auditoria/exportar` |
+| 12 | Histórico de auditoria | `frontend/html/auditoria/historico.html` | supervisor e líder | Consultar e exportar a trilha da equipe; mostra por quantos dias os registros ficam guardados antes do expurgo automático (LGPD) | `GET /auditoria`, `GET /auditoria/exportar` |
 
 O menu lateral e o topo de cada tela interna vêm de `frontend/js/app-shell.js`, que mostra cada item conforme o cargo (`membro`, `supervisor`, `lider`).
 

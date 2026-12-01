@@ -305,6 +305,15 @@ SAFEMASK_PASTA_UPLOADS=/srv/safemask/uploads
 
 Caminho relativo parte de `backend/`. Os arquivos são localizados pelo nome dentro dessa pasta, então mover a pasta inteira não exige alterar o banco. Detalhes em `documentation/decisoes/armazenamento-dos-arquivos.md`.
 
+**Opcional — retenção da trilha de auditoria (LGPD):** os registros de `log_auditoria` mais antigos que o prazo são apagados automaticamente, quando a API sobe e depois uma vez por dia.
+
+```env
+AUDITORIA_RETENCAO_DIAS=365          # padrão 365; nunca menos de 180 (Marco Civil da Internet, art. 15)
+AUDITORIA_EXPURGO_INTERVALO_HORAS=24 # padrão 24; 0 desliga o agendamento
+```
+
+Para rodar o expurgo na hora: `python -m app.tarefas.expurgar_auditoria` (de dentro de `backend/`). Detalhes em `documentation/decisoes/retencao-da-auditoria.md`.
+
 **Exemplo com Neon:**
 
 ```env
@@ -557,6 +566,7 @@ SafeMask foi desenvolvido seguindo os princípios da LGPD:
 - **Direito ao Esquecimento**: Exclusão de dados de usuários
 - **Portabilidade**: Exportação de dados do usuário
 - **Segurança**: Proteção contra acessos não autorizados
+- **Retenção da trilha de auditoria**: os registros de quem fez o quê ficam guardados por um prazo configurável (padrão 365 dias, mínimo legal de 180) e depois são apagados automaticamente
 
 ---
 
