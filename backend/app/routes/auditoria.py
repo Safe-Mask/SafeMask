@@ -15,7 +15,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session, aliased
 
-from app.core import tenancy
+from app.core import retencao_auditoria, tenancy
 from app.core.audit import ACOES
 from app.core.autorizacao import NIVEL_SUPERVISOR, cargo_na_equipe
 from app.core.current_user import get_current_user
@@ -172,6 +172,8 @@ def consultar_historico(
         "por_pagina": por_pagina,
         "paginas": (total + por_pagina - 1) // por_pagina,
         "eventos": [_serializar(*linha) for linha in linhas],
+        # Prazo de guarda da trilha (LGPD, #99): a tela avisa quando o registro some.
+        "retencao_dias": retencao_auditoria.retencao_dias(),
     }
 
 
