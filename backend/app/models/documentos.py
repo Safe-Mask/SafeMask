@@ -21,6 +21,12 @@ class Documento(Base):
     ativo = Column(Boolean, nullable=False, default=True, server_default="true")
     status_processamento = Column(String(50), nullable=False)
     cpf_censurados = Column(Integer, nullable=False, default=0, server_default="0")
+    origem = Column(String(20), nullable=False, default="upload", server_default="upload")
+    enviado_por_user_id = Column(
+        Integer,
+        ForeignKey("usuario.user_id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     usuario_equipe = relationship("UsuarioEquipe", back_populates="documentos")
     dados_sensiveis = relationship("DadoSensivel", back_populates="documento", cascade="all, delete-orphan")

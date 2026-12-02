@@ -1,4 +1,5 @@
-import { enviarLote, pedir, pedirArquivo, pedirJson, salvarToken, salvarUrlServico, sair, considerarServico, token, trocarSenha, urlServico, login, } from "./api";
+import { open } from "@tauri-apps/plugin-dialog";
+import { enviarLote, escanearPasta, obterConfiguracao, pedir, pedirArquivo, pedirJson, salvarPastaBase, salvarToken, salvarUrlServico, sair, considerarServico, token, trocarSenha, urlServico, login, } from "./api";
 import { USUARIO_DEMO, ativarDemo, desativarDemo, emModoDemo, visaoInicialDemo } from "./demo";
 const CAMINHOS = {
     shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1 1 0 0 1 1.52 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
@@ -69,14 +70,12 @@ function mostrarErro(caixa, mensagem) {
 function nivelNome(nivel) {
     return ["Publico", "Interno", "Sensivel", "Restrito"][Math.min(3, Math.max(1, nivel))];
 }
-function riscoInfo(nivel) {
-    if (nivel >= 4)
-        return { rotulo: "Crítico", classe: "risco-critico" };
-    if (nivel === 3)
-        return { rotulo: "Alto", classe: "risco-alto" };
-    if (nivel === 2)
-        return { rotulo: "Médio", classe: "risco-medio" };
-    return { rotulo: "Baixo", classe: "risco-baixo" };
+function origemDocumento(origem, enviadoPor) {
+    if (origem === "pasta")
+        return "Já estava na pasta";
+    if (enviadoPor)
+        return `Inserido por ${enviadoPor}`;
+    return "Enviado por upload";
 }
 function statusInfo(status) {
     const mapa = {
@@ -123,9 +122,6 @@ function dataLonga() {
         .toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long", year: "numeric" })
         .toUpperCase();
 }
-function primeiroNome(nome) {
-    return (nome || "Usuário").trim().split(/\s+/)[0];
-}
 function iniciais(nome) {
     const partes = (nome || "").trim().split(/\s+/).filter(Boolean);
     if (!partes.length)
@@ -161,6 +157,42 @@ async function baixarProtegido(path, nome) {
 function pilula(rotulo, classe) {
     return h("span", { class: `pill ${classe}` }, [rotulo]);
 }
+function statusPastaInfo(config) {
+    if (!config.pasta_base) {
+        return {
+            rotulo: "Não configurada",
+            classe: "pill-cinza",
+            detalhe: "Escolha uma pasta para o serviço monitorar.",
+        };
+    }
+    if (config.watch_ativo) {
+        return {
+            rotulo: "Monitorando",
+            classe: "pill-verde",
+            detalhe: `Varredura a cada ${config.intervalo_watch}s.`,
+        };
+    }
+    return {
+        rotulo: "Watch parado",
+        classe: "pill-vermelho",
+        detalhe: config.motivo ?? config.ultima_falha ?? "Escolha a pasta novamente.",
+    };
+}
+async function escolherPastaNativa() {
+    try {
+        const escolhido = await open({
+            directory: true,
+            multiple: false,
+            title: "Escolha a pasta de documentos",
+        });
+        return typeof escolhido === "string" ? escolhido : null;
+    }
+    catch {
+        // Dev no navegador (sem Tauri) e webviews antigos: caminho manual.
+        const manual = window.prompt("Caminho completo da pasta de documentos:", "");
+        return manual?.trim() || null;
+    }
+}
 // ------------------------------------------------------------- estado -----
 let raiz;
 let usuario = null;
@@ -170,11 +202,54 @@ let conteudoAtual = null;
 let caminhoAtualEl = null;
 let filtroBusca = "";
 let previewUrlAtual = null;
+let previewUrlsArvore = [];
+let caminhoPainel = "";
+let telaEspecial = null;
 function revogarPreview() {
     if (previewUrlAtual) {
         URL.revokeObjectURL(previewUrlAtual);
         previewUrlAtual = null;
     }
+    for (const url of previewUrlsArvore)
+        URL.revokeObjectURL(url);
+    previewUrlsArvore = [];
+}
+function ativarPreviews(raiz) {
+    const alvos = Array.from(raiz.querySelectorAll("[data-preview-url]"));
+    const carregar = async (el) => {
+        const url = el.dataset.previewUrl;
+        if (!url || el.dataset.carregado)
+            return;
+        el.dataset.carregado = "1";
+        try {
+            const blob = await pedirArquivo(url);
+            if (!blob.size)
+                throw new Error("vazio");
+            const blobUrl = URL.createObjectURL(blob);
+            previewUrlsArvore.push(blobUrl);
+            el.replaceChildren(h("object", {
+                data: blobUrl,
+                type: "application/pdf",
+                "aria-label": "Prévia do documento",
+            }));
+        }
+        catch {
+            el.replaceChildren(icone("files", 26));
+        }
+    };
+    if (!("IntersectionObserver" in window)) {
+        alvos.forEach((el) => void carregar(el));
+        return;
+    }
+    const observador = new IntersectionObserver((entradas) => {
+        for (const entrada of entradas) {
+            if (!entrada.isIntersecting)
+                continue;
+            observador.unobserve(entrada.target);
+            void carregar(entrada.target);
+        }
+    }, { rootMargin: "120px" });
+    alvos.forEach((el) => observador.observe(el));
 }
 export async function bootstrap() {
     raiz = document.getElementById("app");
@@ -230,12 +305,21 @@ function telaPrimeiroUso(mensagemErro = "") {
             h("p", { class: "subtitulo" }, [
                 "Informe o endereço do serviço central da sua empresa (o mesmo do painel de instalação).",
             ]),
+            mensagemErro
+                ? h("div", { class: "erro", style: "display:block" }, [mensagemErro])
+                : null,
             h("input", {
                 id: "url-servico",
                 type: "url",
                 placeholder: "http://servidor-da-empresa:8000",
-                value: mensagemErro && urlServico() ? urlServico() : "",
+                value: urlServico() ?? "http://127.0.0.1:8000",
             }),
+            h("button", {
+                type: "button",
+                onclick: () => {
+                    document.getElementById("url-servico").value = "http://127.0.0.1:8000";
+                },
+            }, ["Usar serviço local (127.0.0.1:8000)"]),
             h("button", {
                 class: "primario",
                 onclick: async (ev) => {
@@ -407,6 +491,9 @@ function seletorVisao(visao, rotulo, iconeNome, contagemId) {
 }
 function selecionarVisao(visao) {
     visaoAtual = visao;
+    if (visao === "painel")
+        caminhoPainel = "";
+    telaEspecial = null;
     revogarPreview();
     document.querySelectorAll(".nav-item").forEach((botao) => {
         botao.classList.toggle("ativo", botao.dataset.visao === visao);
@@ -519,11 +606,8 @@ function telaShell(visaoInicial = "documentos") {
                 h("button", {
                     class: "acao-topo",
                     onclick: () => {
-                        if (demoAtivo) {
-                            alert("Modo demonstração: as configurações do serviço ficam simuladas.");
-                            return;
-                        }
-                        telaPrimeiroUso();
+                        if (conteudoAtual)
+                            void telaConfiguracoesPasta(conteudoAtual);
                     },
                 }, [icone("settings", 17), h("span", {}, ["Configurações"])]),
                 h("button", {
@@ -595,7 +679,6 @@ async function carregarVisao(visao, conteudo) {
 }
 // ------------------------------------------------------------ documentos ---
 function linhaDocumento(doc, aoAbrir) {
-    const risco = riscoInfo(doc.nivel_seguranca);
     const status = statusInfo(doc.status_processamento);
     const linha = h("tr", {
         class: "clicavel",
@@ -614,8 +697,8 @@ function linhaDocumento(doc, aoAbrir) {
         h("td", {}, [doc.equipe_nome]),
         h("td", {}, [
             h("div", { class: "celula-risco" }, [
-                h("span", { class: `risco-nivel ${risco.classe}` }, [risco.rotulo]),
-                h("span", { class: "risco-ocorrencias" }, [`Requer nível ${doc.nivel_seguranca}`]),
+                h("span", { class: "celula-origem" }, [origemDocumento(doc.origem, doc.enviado_por_nome)]),
+                h("span", { class: "risco-ocorrencias" }, [`Nível ${doc.nivel_seguranca}`]),
             ]),
         ]),
         h("td", {}, [pilula(status.rotulo, status.classe)]),
@@ -633,15 +716,150 @@ function linhaDocumento(doc, aoAbrir) {
     ]);
     return linha;
 }
+async function telaConfiguracoesPasta(conteudo) {
+    revogarPreview();
+    telaEspecial = "config";
+    if (caminhoAtualEl)
+        caminhoAtualEl.textContent = "Configurações / Pasta monitorada";
+    conteudo.replaceChildren(h("div", { class: "carregando" }, ["Carregando configuração..."]));
+    const demoAtivo = emModoDemo();
+    let config;
+    try {
+        config = await obterConfiguracao();
+    }
+    catch (exc) {
+        conteudo.replaceChildren(h("div", { class: "cartao vazio" }, [
+            icone("alert", 28),
+            h("strong", {}, ["Não foi possível ler a configuração"]),
+            h("span", {}, [exc.message]),
+            h("button", { onclick: () => void telaConfiguracoesPasta(conteudo) }, [
+                icone("refresh", 15),
+                "Tentar novamente",
+            ]),
+        ]));
+        return;
+    }
+    const status = statusPastaInfo(config);
+    const mensagem = h("div", { class: "erro" });
+    const recarregar = () => void telaConfiguracoesPasta(conteudo);
+    const escolher = async (ev) => {
+        const botao = ev.currentTarget;
+        botao.disabled = true;
+        mostrarErro(mensagem, "");
+        try {
+            const caminho = await escolherPastaNativa();
+            if (!caminho) {
+                botao.disabled = false;
+                return;
+            }
+            const resposta = await salvarPastaBase(caminho);
+            alert(`${resposta.mensagem}\n\nPasta: ${resposta.pasta_base ?? caminho}\n` +
+                `Arquivos ingeridos agora: ${resposta.documentos_ingeridos_agora}`);
+            await telaDocumentos(conteudo);
+        }
+        catch (exc) {
+            mostrarErro(mensagem, exc.message);
+            botao.disabled = false;
+        }
+    };
+    const escanear = async (ev) => {
+        const botao = ev.currentTarget;
+        botao.disabled = true;
+        mostrarErro(mensagem, "");
+        try {
+            const resposta = await escanearPasta();
+            alert(`${resposta.mensagem}\nArquivos ingeridos agora: ${resposta.documentos_ingeridos_agora}`);
+            recarregar();
+        }
+        catch (exc) {
+            mostrarErro(mensagem, exc.message);
+            botao.disabled = false;
+        }
+    };
+    const ultimoCiclo = config.ultimo_ciclo_em
+        ? dataRelativa(config.ultimo_ciclo_em)
+        : "ainda não executou";
+    const cartaoPasta = h("div", { class: "cartao cartao-corpo" }, [
+        h("div", { class: "cabecalho-secao" }, [
+            h("div", {}, [
+                h("h3", {}, ["Pasta de documentos"]),
+                h("p", {}, ["O serviço lê os PDFs dessa pasta e mantém o original protegido no servidor."]),
+            ]),
+            pilula(status.rotulo, status.classe),
+        ]),
+        h("div", { class: "config-pasta" }, [
+            h("span", { class: `config-ponto${config.watch_ativo ? " ligado" : ""}` }),
+            h("div", { class: "config-pasta-texto" }, [
+                h("span", { class: "config-pasta-caminho" }, [config.pasta_base ?? "Nenhuma pasta escolhida"]),
+                h("span", { class: "config-pasta-detalhe" }, [status.detalhe]),
+            ]),
+        ]),
+        h("div", { class: "config-resumo" }, [
+            h("div", {}, [h("span", { class: "config-rotulo" }, ["Documentos ingeridos"]), h("strong", {}, [String(config.documentos_ingeridos)])]),
+            h("div", {}, [h("span", { class: "config-rotulo" }, ["Último ciclo"]), h("strong", {}, [ultimoCiclo])]),
+            h("div", {}, [h("span", { class: "config-rotulo" }, ["Último lote"]), h("strong", {}, [`${config.documentos_ultimo_ciclo} arquivo(s)`])]),
+            h("div", {}, [h("span", { class: "config-rotulo" }, ["Equipe padrão"]), h("strong", {}, [config.equipe_padrao])]),
+        ]),
+        config.ultima_falha
+            ? h("div", { class: "aviso-config" }, [icone("alert", 14), h("span", {}, [config.ultima_falha])])
+            : null,
+        h("div", { class: "linha-form" }, [
+            demoAtivo
+                ? null
+                : h("button", { class: "primario", onclick: escolher }, [
+                    icone("folder", 15),
+                    config.pasta_base ? "Trocar pasta" : "Escolher pasta",
+                ]),
+            h("button", {
+                onclick: escanear,
+                disabled: config.watch_ativo ? null : "",
+            }, [icone("refresh", 15), "Escanear agora"]),
+            h("button", { onclick: recarregar }, [icone("refresh", 15), "Atualizar status"]),
+        ]),
+        demoAtivo
+            ? h("p", { class: "mudo pequeno" }, ["Modo demonstração: a pasta e o escaneamento são simulados."])
+            : null,
+        mensagem,
+    ]);
+    const cartaoServico = h("div", { class: "cartao cartao-corpo" }, [
+        h("div", { class: "cabecalho-secao" }, [
+            h("div", {}, [
+                h("h3", {}, ["Serviço conectado"]),
+                h("p", {}, [urlServico() ?? "Nenhum endereço configurado."]),
+            ]),
+            h("button", { onclick: () => telaPrimeiroUso() }, ["Trocar endereço"]),
+        ]),
+        h("p", { class: "mudo pequeno" }, [
+            "O processamento e o armazenamento acontecem nesse serviço. O aplicativo apenas exibe as versões protegidas.",
+        ]),
+    ]);
+    conteudo.replaceChildren(h("div", { class: "apresentacao" }, [
+        h("div", {}, [
+            h("span", { class: "data" }, ["Configurações"]),
+            h("h2", {}, ["Pasta monitorada"]),
+            h("p", { class: "descricao" }, ["Coloque os PDFs na pasta escolhida. A censura acontece automaticamente."]),
+        ]),
+        h("div", { class: "acoes-apresentacao" }, [
+            h("button", { onclick: () => void telaDocumentos(conteudo) }, [
+                icone("arrow-left", 15),
+                "Voltar para documentos",
+            ]),
+        ]),
+    ]), cartaoPasta, cartaoServico);
+}
 async function telaDocumentos(conteudo) {
     revogarPreview();
+    telaEspecial = null;
     const geracao = ++geracaoDocumentos;
-    const [lista, visao] = await Promise.all([
+    const [lista, visao, configuracao] = await Promise.all([
         pedirJson("/documentos/censurados"),
         pedirJson("/equipes/overview"),
+        obterConfiguracao().catch(() => null),
     ]);
     const equipesGestao = visao.equipes.filter((equipe) => (equipe.cargo_nivel_usuario ?? 0) >= 2);
     const pendentes = lista.documentos.some((doc) => doc.status_processamento === "AGUARDANDO" || doc.status_processamento === "PROCESSANDO");
+    const statusPasta = configuracao ? statusPastaInfo(configuracao) : null;
+    const deveAtualizar = pendentes || Boolean(configuracao?.watch_ativo);
     const abrir = (docId) => {
         if (conteudoAtual)
             void telaRevisao(conteudoAtual, docId);
@@ -703,12 +921,48 @@ async function telaDocumentos(conteudo) {
             }, [icone("plus", 15), "Enviar documentos"])
             : null,
     ]);
+    const barraPasta = configuracao?.pasta_base
+        ? h("div", { class: "barra-config" }, [
+            h("div", { class: "config-pasta" }, [
+                h("span", { class: `config-ponto${configuracao.watch_ativo ? " ligado" : ""}` }),
+                h("div", { class: "config-pasta-texto" }, [
+                    h("span", { class: "config-pasta-caminho" }, [configuracao.pasta_base]),
+                    h("span", { class: "config-pasta-detalhe" }, [
+                        `${statusPasta?.rotulo ?? ""} · ${configuracao.documentos_ingeridos} documento(s) ingerido(s)` +
+                            (configuracao.ultimo_ciclo_em ? ` · último ciclo ${dataRelativa(configuracao.ultimo_ciclo_em)}` : ""),
+                    ]),
+                ]),
+            ]),
+            h("button", {
+                onclick: () => void telaConfiguracoesPasta(conteudo),
+            }, [icone("folder", 15), "Configurar pasta"]),
+            h("button", {
+                onclick: () => void telaDocumentos(conteudo),
+            }, [icone("refresh", 15), "Atualizar"]),
+        ])
+        : null;
+    const onboardingPasta = configuracao && !configuracao.pasta_base
+        ? h("div", { class: "onboarding-pasta" }, [
+            h("div", { class: "onboarding-icone" }, [icone("folder", 22)]),
+            h("div", { class: "onboarding-texto" }, [
+                h("h3", {}, ["Escolha a pasta de documentos"]),
+                h("p", {}, [
+                    "O serviço monitora essa pasta e aplica a censura automaticamente. " +
+                        "Os PDFs originais ficam protegidos no servidor.",
+                ]),
+            ]),
+            h("button", {
+                class: "primario",
+                onclick: () => void telaConfiguracoesPasta(conteudo),
+            }, [icone("folder", 15), "Escolher pasta"]),
+        ])
+        : null;
     const tabela = h("div", { class: "cartao" }, [
         h("div", { class: "tabela-wrap" }, [
             h("table", { class: "tabela" }, [
                 h("thead", {}, [
                     h("tr", {}, [
-                        "Nome do documento", "Equipe", "Risco", "Status", "Atualizado", "",
+                        "Nome do documento", "Equipe", "Origem", "Status", "Atualizado", "",
                     ].map((titulo) => h("th", {}, [titulo]))),
                 ]),
                 h("tbody", {}, linhas),
@@ -716,21 +970,35 @@ async function telaDocumentos(conteudo) {
         ]),
         h("div", { class: "tabela-resumo" }, [
             h("span", {}, [`Exibindo ${lista.documentos.length} de ${lista.total} documentos`]),
-            h("span", {}, [pendentes ? "Atualizando em tempo real enquanto houver fila" : "Atualizado em tempo real"]),
+            h("span", {}, [
+                pendentes
+                    ? "Atualizando em tempo real enquanto houver fila"
+                    : configuracao?.watch_ativo
+                        ? "Monitorando a pasta em tempo real"
+                        : "Atualização manual",
+            ]),
         ]),
     ]);
-    conteudo.replaceChildren(barra, painelUpload, linhas.length
+    const painelDocumentos = linhas.length
         ? tabela
         : h("div", { class: "cartao vazio" }, [
             icone("files", 26),
             h("strong", {}, ["Nenhum documento ainda"]),
-            h("span", {}, ["Os documentos aparecem aqui após upload no admin ou ingestão da pasta base."]),
-        ]));
+            h("span", {}, [
+                configuracao?.pasta_base
+                    ? "Os documentos aparecem aqui após upload no admin ou ingestão da pasta base."
+                    : "Escolha uma pasta monitorada para começar a ingestão automática.",
+            ]),
+        ]);
+    conteudo.replaceChildren(...[onboardingPasta, barraPasta, barra, painelUpload, painelDocumentos].filter((elemento) => elemento !== null));
     aplicarFiltro();
-    if (pendentes) {
+    if (deveAtualizar) {
         window.setTimeout(() => {
             const botaoDocumentos = document.querySelector("[data-visao='documentos']");
-            if (geracao === geracaoDocumentos && botaoDocumentos?.classList.contains("ativo")) {
+            if (geracao === geracaoDocumentos &&
+                botaoDocumentos?.classList.contains("ativo") &&
+                !telaEspecial &&
+                painelUpload.style.display === "none") {
                 void telaDocumentos(conteudo);
             }
         }, 5000);
@@ -739,6 +1007,7 @@ async function telaDocumentos(conteudo) {
 // --------------------------------------------------------------- revisao ---
 async function telaRevisao(conteudo, docId) {
     revogarPreview();
+    telaEspecial = "revisao";
     conteudo.replaceChildren(h("div", { class: "carregando" }, ["Abrindo documento..."]));
     if (caminhoAtualEl)
         caminhoAtualEl.textContent = "Documentos / Revisão";
@@ -758,11 +1027,10 @@ async function telaRevisao(conteudo, docId) {
     catch (exc) {
         previewErro = exc.message;
     }
-    const risco = riscoInfo(detalhe.nivel_seguranca);
     const status = statusInfo(detalhe.status_processamento);
     const voltar = () => {
         if (conteudoAtual)
-            void telaDocumentos(conteudoAtual);
+            void carregarVisao(visaoAtual, conteudoAtual);
     };
     const acoes = h("div", { class: "revisao-acoes" }, [
         h("button", {
@@ -808,7 +1076,7 @@ async function telaRevisao(conteudo, docId) {
                 h("span", { class: "separador" }, ["·"]),
                 h("span", {}, [`${tamanho(detalhe.tamanho_bytes)} · ${(detalhe.extensao || "pdf").toUpperCase()}`]),
                 pilula(status.rotulo, status.classe),
-                pilula(`Risco ${risco.rotulo}`, risco.classe === "risco-critico" ? "pill-vermelho" : risco.classe === "risco-alto" ? "pill-ambar" : "pill-cinza"),
+                pilula(origemDocumento(detalhe.origem, detalhe.enviado_por_nome), "pill-cinza"),
             ]),
         ]),
         acoes,
@@ -869,6 +1137,7 @@ async function telaRevisao(conteudo, docId) {
         h("div", { class: "ficha-linha" }, [h("span", { class: "ficha-rotulo" }, ["Nível de segurança"]), h("span", { class: "ficha-valor" }, [`N${detalhe.nivel_seguranca} · ${nivelNome(detalhe.nivel_seguranca)}`])]),
         h("div", { class: "ficha-linha" }, [h("span", { class: "ficha-rotulo" }, ["Seu cargo"]), h("span", { class: "ficha-valor" }, [detalhe.cargo_usuario ? `${detalhe.cargo_usuario.nome} (N${detalhe.cargo_usuario.nivel})` : "Sem acesso"])]),
         h("div", { class: "ficha-linha" }, [h("span", { class: "ficha-rotulo" }, ["Autor"]), h("span", { class: "ficha-valor" }, [detalhe.autor_nome ?? "—"])]),
+        h("div", { class: "ficha-linha" }, [h("span", { class: "ficha-rotulo" }, ["Origem"]), h("span", { class: "ficha-valor" }, [origemDocumento(detalhe.origem, detalhe.enviado_por_nome)])]),
         h("div", { class: "ficha-linha" }, [h("span", { class: "ficha-rotulo" }, ["Tamanho"]), h("span", { class: "ficha-valor" }, [tamanho(detalhe.tamanho_bytes)])]),
         h("div", { class: "ficha-linha" }, [h("span", { class: "ficha-rotulo" }, ["Criado em"]), h("span", { class: "ficha-valor" }, [dataRelativa(detalhe.criado_em)])]),
         h("div", { class: "ficha-linha" }, [h("span", { class: "ficha-rotulo" }, ["Chave"]), h("span", { class: "ficha-valor mono" }, [detalhe.chave_criptografica])]),
@@ -932,240 +1201,165 @@ async function telaRevisao(conteudo, docId) {
     ]));
 }
 // --------------------------------------------------------------- painel ---
-function indicador(rotulo, valor, tendencia, classe, iconeNome) {
-    return h("div", { class: "indicador" }, [
-        h("div", { class: "indicador-titulo" }, [
-            h("span", {}, [rotulo]),
-            h("span", { style: "color:var(--primario)" }, [icone(iconeNome, 17)]),
-        ]),
-        h("div", { class: "indicador-valor" }, [
-            h("strong", {}, [String(valor)]),
-            h("span", { class: `indicador-tendencia ${classe}` }, [tendencia]),
-        ]),
-    ]);
-}
-function eventoTexto(evento) {
-    const nome = evento.usuario?.nome ?? "Serviço";
-    const doc = evento.documento?.nome ?? "documento";
-    const equipe = evento.equipe?.nome ?? "Workspace";
-    const acoes = {
-        ver_original: "tentou abrir o original de",
-        ver_censurado: "abriu a versão protegida de",
-        ver_parcial: "pediu a versão parcial de",
-        upload_documento: "enviou",
-        upload_lote: "enviou um lote de documentos",
-        processar_documento: "concluiu a varredura de",
-        listar_documentos: "consultou a lista de documentos",
-    };
-    if (evento.acao === "processar_documento") {
-        return { titulo: "Varredura de documentos concluída", contexto: `${equipe} · ${evento.resultado}` };
-    }
-    const acao = acoes[evento.acao] ?? evento.acao;
-    if (evento.resultado === "negado") {
-        return { titulo: `${nome} teve acesso negado`, contexto: `${equipe} · ${acao} ${doc}` };
-    }
-    return { titulo: `${nome} ${acao}`, contexto: `${equipe} · ${doc}` };
-}
-function iconeEvento(evento) {
-    if (evento.acao === "processar_documento")
-        return "refresh";
-    if (evento.resultado === "negado")
-        return "alert";
-    if (evento.acao === "upload_documento" || evento.acao === "upload_lote")
-        return "plus";
-    return "shield";
-}
 async function telaPainel(conteudo) {
     revogarPreview();
-    const [visao, lista] = await Promise.all([
-        pedirJson("/dashboard/overview"),
-        pedirJson("/documentos/censurados"),
-    ]);
-    let metricas = null;
+    telaEspecial = null;
+    conteudo.replaceChildren(h("div", { class: "carregando" }, ["Abrindo pastas..."]));
+    let arvore;
     try {
-        metricas = await pedirJson("/dashboard/metricas");
+        arvore = await pedirJson(`/documentos/arvore?caminho=${encodeURIComponent(caminhoPainel)}`);
     }
     catch (exc) {
-        if (exc.status !== 403)
-            throw exc;
+        const erro = exc;
+        if (erro.status === 401) {
+            sair();
+            telaLogin();
+            return;
+        }
+        conteudo.replaceChildren(h("div", { class: "cartao vazio" }, [
+            icone("alert", 28),
+            h("strong", {}, ["Não foi possível abrir as pastas"]),
+            h("span", {}, [erro.message]),
+            h("button", { onclick: () => void telaPainel(conteudo) }, [icone("refresh", 15), "Tentar novamente"]),
+        ]));
+        return;
     }
-    let eventos = [];
-    try {
-        const pagina = await pedirJson("/auditoria?pagina=1&por_pagina=3");
-        eventos = pagina.eventos;
-    }
-    catch {
-        // membro comum nao audita: o cartao de atividade fica vazio
-    }
-    const statusPorDoc = new Map(lista.documentos.map((doc) => [doc.doc_id, doc.status_processamento]));
-    const pendentes = lista.documentos.filter((doc) => doc.status_processamento === "AGUARDANDO" || doc.status_processamento === "PROCESSANDO").length;
-    const totalTipos = metricas ? metricas.top_tipos.reduce((soma, item) => soma + item.quantidade, 0) : 0;
+    const irPara = (caminho) => {
+        caminhoPainel = caminho;
+        if (conteudoAtual)
+            void telaPainel(conteudoAtual);
+    };
+    const caminhoAtual = arvore.caminho_atual;
+    const partes = caminhoAtual ? caminhoAtual.split("/") : [];
+    const trilha = h("div", { class: "trilha" }, [
+        h("button", {
+            class: caminhoAtual ? "trilha-item" : "trilha-item ativo",
+            onclick: () => irPara(""),
+        }, [icone("folder", 13), "Início"]),
+        ...partes.map((parte, indice) => {
+            const destino = partes.slice(0, indice + 1).join("/");
+            return h("span", { class: "trilha-parte" }, [
+                icone("chevron-right", 12),
+                h("button", {
+                    class: indice === partes.length - 1 ? "trilha-item ativo" : "trilha-item",
+                    onclick: () => irPara(destino),
+                }, [parte]),
+            ]);
+        }),
+    ]);
+    const menu = h("aside", { class: "explorador" }, [
+        h("button", {
+            class: caminhoAtual ? "explorador-item" : "explorador-item ativo",
+            onclick: () => irPara(""),
+        }, [icone("folder", 15), h("span", {}, ["Início"])]),
+        arvore.pai !== null
+            ? h("button", { class: "explorador-item", onclick: () => irPara(arvore.pai ?? "") }, [
+                icone("arrow-left", 15),
+                h("span", {}, ["Subir um nível"]),
+            ])
+            : null,
+        h("div", { class: "explorador-titulo" }, ["Pastas"]),
+        arvore.pastas.length
+            ? h("div", { class: "explorador-lista" }, arvore.pastas.map((pasta) => h("button", { class: "explorador-item", onclick: () => irPara(pasta.caminho) }, [
+                icone("folder", 15),
+                h("span", { class: "explorador-nome" }, [pasta.nome]),
+                h("span", { class: "explorador-contagem" }, [String(pasta.pdfs)]),
+            ])))
+            : h("p", { class: "explorador-vazio" }, ["Nenhuma subpasta"]),
+    ]);
+    const pastasGrade = arvore.pastas.length
+        ? h("div", { class: "grade-pastas" }, arvore.pastas.map((pasta) => h("button", { class: "cartao-pasta", onclick: () => irPara(pasta.caminho) }, [
+            h("span", { class: "cartao-pasta-icone" }, [icone("folder", 22)]),
+            h("span", { class: "cartao-pasta-texto" }, [
+                h("span", { class: "cartao-pasta-nome" }, [pasta.nome]),
+                h("span", { class: "cartao-pasta-detalhe" }, [
+                    pasta.pdfs === 1 ? "1 PDF" : `${pasta.pdfs} PDFs`,
+                ]),
+            ]),
+            icone("chevron-right", 15),
+        ])))
+        : null;
+    const documentosGrade = arvore.documentos.length
+        ? h("div", { class: "grade-documentos" }, arvore.documentos.map((doc) => {
+            const status = statusInfo(doc.status_processamento);
+            return h("button", {
+                class: "cartao-documento",
+                onclick: () => {
+                    if (conteudoAtual)
+                        void telaRevisao(conteudoAtual, doc.doc_id);
+                },
+            }, [
+                h("span", {
+                    class: "mini-preview",
+                    "data-preview-url": doc.status_processamento === "CONCLUIDO" ? doc.preview_url : null,
+                }, [icone("files", 26)]),
+                h("span", { class: "cartao-documento-info" }, [
+                    h("span", { class: "cartao-documento-nome", title: doc.nome }, [doc.nome]),
+                    h("span", { class: "cartao-documento-origem" }, [origemDocumento(doc.origem, doc.enviado_por_nome)]),
+                    h("span", { class: "cartao-documento-rodape" }, [
+                        h("span", { class: "cartao-documento-nivel" }, [`Nível ${doc.nivel_seguranca}`]),
+                        doc.status_processamento === "CONCLUIDO" ? null : pilula(status.rotulo, status.classe),
+                    ]),
+                ]),
+            ]);
+        }))
+        : null;
+    const vazio = !arvore.pasta_base || arvore.motivo
+        ? h("div", { class: "cartao vazio" }, [
+            icone("folder", 30),
+            h("strong", {}, [!arvore.pasta_base ? "Nenhuma pasta conectada" : "Pasta indisponível"]),
+            h("span", {}, [arvore.motivo ?? "Escolha a pasta que o serviço deve monitorar."]),
+            h("button", {
+                class: "primario",
+                onclick: () => {
+                    if (conteudoAtual)
+                        void telaConfiguracoesPasta(conteudoAtual);
+                },
+            }, [icone("settings", 15), "Configurar pasta"]),
+        ])
+        : !arvore.pastas.length && !arvore.documentos.length
+            ? h("div", { class: "cartao vazio" }, [
+                icone("folder", 30),
+                h("strong", {}, ["Pasta vazia"]),
+                h("span", {}, ["Coloque PDFs nesta pasta ou navegue para outra."]),
+            ])
+            : null;
     const apresentacao = h("div", { class: "apresentacao" }, [
         h("div", {}, [
             h("div", { class: "data" }, [dataLonga()]),
-            h("h2", {}, [`Tudo sob controle, ${primeiroNome(visao.usuario.nome)}.`]),
-            h("p", { class: "descricao" }, ["Acompanhe a proteção dos seus documentos em um só lugar."]),
+            h("h2", {}, ["Visão geral"]),
+            h("p", { class: "descricao" }, [arvore.pasta_base ?? "Conecte uma pasta para começar."]),
         ]),
         h("div", { class: "acoes-apresentacao" }, [
-            h("button", {}, [icone("calendar", 16), "Últimos 7 dias"]),
-            h("button", { class: "primario", onclick: () => selecionarVisao("documentos") }, [icone("plus", 16), "Analisar documentos"]),
+            h("button", { onclick: () => void telaPainel(conteudo) }, [icone("refresh", 15), "Atualizar"]),
+            h("button", {
+                class: "primario",
+                onclick: () => {
+                    if (conteudoAtual)
+                        void telaConfiguracoesPasta(conteudoAtual);
+                },
+            }, [icone("settings", 15), "Configurar pasta"]),
         ]),
     ]);
-    const indicadores = h("div", { class: "indicadores" }, [
-        indicador("Documentos na rede", visao.metrics.total_documentos, `${visao.metrics.total_equipes} equipe(s)`, "neutra", "files"),
-        indicador("Documentos protegidos", visao.metrics.documentos_censurados, `${visao.metrics.taxa_censura}% da rede`, "", "shield"),
-        indicador("Aguardando revisão", pendentes, `${visao.metrics.documentos_nivel_alto} de alto risco`, "alerta", "scan"),
-        indicador("Dados mascarados", metricas ? totalTipos : "—", metricas ? "ocorrências fichadas" : "restrito ao admin", metricas ? "" : "neutra", "eye-off"),
-    ]);
-    const porNivel = metricas?.documentos.por_nivel ?? {
-        "1": lista.documentos.filter((doc) => doc.nivel_seguranca === 1).length,
-        "2": lista.documentos.filter((doc) => doc.nivel_seguranca === 2).length,
-        "3": lista.documentos.filter((doc) => doc.nivel_seguranca === 3).length,
-        "4": lista.documentos.filter((doc) => doc.nivel_seguranca === 4).length,
-    };
-    const totalNiveis = Object.values(porNivel).reduce((soma, valor) => soma + valor, 0) || 1;
-    const coresNivel = ["var(--azul)", "var(--verde)", "var(--ambar)", "var(--vermelho)"];
-    const linhasNivel = [1, 2, 3, 4].map((nivel) => {
-        const quantidade = Number(porNivel[String(nivel)] ?? 0);
-        return h("div", { class: "tipo-linha" }, [
-            h("span", { class: "tipo-marcador", style: `background:${coresNivel[nivel - 1]}` }),
-            h("span", { class: "tipo-nome" }, [`N${nivel} · ${nivelNome(nivel)}`]),
-            h("span", { class: "tipo-quantidade" }, [String(quantidade)]),
-            h("span", { class: "tipo-percentual" }, [`${Math.round((quantidade / totalNiveis) * 100)}%`]),
-        ]);
-    });
-    const analise = h("div", { class: "grade-analise" }, [
-        h("div", { class: "cartao" }, [
-            h("div", { class: "cartao-corpo" }, [
-                h("div", { class: "cabecalho-secao" }, [
-                    h("div", {}, [
-                        h("h3", {}, ["Documentos por nível de proteção"]),
-                        h("p", {}, ["Distribuição dos documentos ativos nas equipes que você acessa"]),
-                    ]),
-                    h("button", { class: "link", onclick: () => selecionarVisao("documentos") }, ["Ver documentos →"]),
-                ]),
-                h("div", { class: "distribuicao" }, [1, 2, 3, 4].map((nivel) => {
-                    const quantidade = Number(porNivel[String(nivel)] ?? 0);
-                    return h("span", { style: `width:${(quantidade / totalNiveis) * 100}%;background:${coresNivel[nivel - 1]}` });
-                })),
-                h("div", { class: "lista-tipos" }, linhasNivel),
-            ]),
-        ]),
-        h("div", { class: "cartao" }, [
-            h("div", { class: "cartao-corpo" }, [
-                h("div", { class: "cabecalho-secao" }, [
-                    h("div", {}, [h("h3", {}, ["Dados sensíveis identificados"])]),
-                    icone("help", 15),
-                ]),
-                metricas
-                    ? h("div", { class: "total-sensiveis" }, [
-                        h("strong", {}, [String(totalTipos)]),
-                        h("span", {}, ["ocorrências na rede"]),
-                    ])
-                    : h("p", { class: "mudo pequeno" }, ["Métricas administrativas disponíveis para supervisores e líderes."]),
-                metricas && metricas.top_tipos.length
-                    ? h("div", { class: "lista-tipos" }, metricas.top_tipos.map((item, indice) => {
-                        const percentual = totalTipos ? Math.round((item.quantidade / totalTipos) * 100) : 0;
-                        return h("div", { class: "tipo-linha" }, [
-                            h("span", { class: "tipo-marcador", style: `background:${coresNivel[Math.min(3, indice)]}` }),
-                            h("span", { class: "tipo-nome" }, [item.tipo]),
-                            h("span", { class: "tipo-quantidade" }, [String(item.quantidade)]),
-                            h("span", { class: "tipo-percentual" }, [`${percentual}%`]),
-                        ]);
-                    }))
-                    : h("p", { class: "mudo pequeno" }, ["Nenhum dado sensível fichado ainda."]),
-            ]),
+    const corpo = h("div", { class: "navegador-pastas" }, [
+        menu,
+        h("div", { class: "navegador-conteudo" }, [
+            trilha,
+            vazio,
+            pastasGrade,
+            documentosGrade,
+            arvore.documentos.length
+                ? h("p", { class: "mudo pequeno navegador-resumo" }, [
+                    `${arvore.documentos.length} documento(s) nesta pasta`,
+                ])
+                : null,
         ]),
     ]);
-    const recentes = visao.documentos_recentes.slice(0, 5);
-    const tabelaRecentes = h("div", { class: "cartao" }, [
-        h("div", { class: "cartao-corpo", style: "padding-bottom:0" }, [
-            h("div", { class: "cabecalho-secao" }, [
-                h("div", { style: "display:flex;align-items:center;gap:9px" }, [
-                    h("h3", {}, ["Documentos recentes"]),
-                    h("span", { class: "pill pill-cinza sem-ponto" }, [`${pendentes} pendentes`]),
-                ]),
-                h("div", { style: "display:flex;align-items:center;gap:12px" }, [
-                    h("button", { class: "link", onclick: () => selecionarVisao("documentos") }, ["Ver todos os documentos →"]),
-                ]),
-            ]),
-        ]),
-        h("div", { class: "tabela-wrap" }, [
-            h("table", { class: "tabela" }, [
-                h("thead", {}, [
-                    h("tr", {}, ["Nome do documento", "Equipe", "Risco", "Status", "Atualizado", ""].map((titulo) => h("th", {}, [titulo]))),
-                ]),
-                h("tbody", {}, recentes.map((doc) => {
-                    const risco = riscoInfo(doc.nivel_seguranca);
-                    const status = statusInfo(statusPorDoc.get(doc.doc_id) ?? "CONCLUIDO");
-                    return h("tr", {
-                        class: "clicavel",
-                        onclick: () => {
-                            if (conteudoAtual)
-                                void telaRevisao(conteudoAtual, doc.doc_id);
-                        },
-                    }, [
-                        h("td", {}, [
-                            h("div", { class: "celula-arquivo" }, [
-                                h("div", { class: "formato" }, [(doc.extensao || "pdf").toUpperCase()]),
-                                h("div", { class: "celula-identificacao" }, [
-                                    h("span", { class: "celula-nome" }, [doc.nome_original]),
-                                    h("span", { class: "celula-pasta" }, [`Nível ${doc.nivel_seguranca}`]),
-                                ]),
-                            ]),
-                        ]),
-                        h("td", {}, [doc.equipe_nome]),
-                        h("td", {}, [h("span", { class: `risco-nivel ${risco.classe}` }, [risco.rotulo])]),
-                        h("td", {}, [pilula(status.rotulo, status.classe)]),
-                        h("td", { class: "celula-atualizado" }, [dataRelativa(doc.criado_em)]),
-                        h("td", { class: "celula-acao" }, [icone("arrow-up-right", 17)]),
-                    ]);
-                })),
-            ]),
-        ]),
-        h("div", { class: "tabela-resumo" }, [
-            h("span", {}, [`Exibindo ${recentes.length} de ${visao.metrics.total_documentos} documentos`]),
-            h("span", {}, ["Atualizado em tempo real"]),
-        ]),
-    ]);
-    const atividade = h("div", { class: "cartao" }, [
-        h("div", { class: "cartao-corpo" }, [
-            h("div", { class: "cabecalho-secao" }, [
-                h("h3", {}, ["Atividade recente"]),
-                h("button", { class: "link", onclick: () => selecionarVisao("auditoria") }, ["Ver auditoria →"]),
-            ]),
-            eventos.length
-                ? h("div", { class: "lista-eventos" }, eventos.map((evento) => {
-                    const texto = eventoTexto(evento);
-                    return h("div", { class: "evento" }, [
-                        h("div", { class: "evento-simbolo" }, [icone(iconeEvento(evento), 14)]),
-                        h("div", { class: "evento-detalhes" }, [
-                            h("span", { class: "evento-titulo" }, [texto.titulo]),
-                            h("span", { class: "evento-contexto" }, [texto.contexto]),
-                        ]),
-                        h("span", { class: "evento-hora" }, [dataRelativa(evento.data_hora)]),
-                    ]);
-                }))
-                : h("p", { class: "mudo pequeno" }, ["Sem eventos visíveis para o seu cargo."]),
-        ]),
-    ]);
-    const politica = h("div", { class: "politica" }, [
-        h("div", { class: "politica-topo" }, [
-            icone("shield", 21),
-            h("span", { class: "politica-selo" }, ["POLÍTICA ATIVA"]),
-        ]),
-        h("h3", {}, ["Privacidade por padrão."]),
-        h("p", {}, [
-            metricas
-                ? `Sua política LGPD monitora ${metricas.top_tipos.length} tipos de dados sensíveis em todas as fontes conectadas.`
-                : "Sua política LGPD monitora dados sensíveis em todas as fontes conectadas.",
-        ]),
-        h("button", { class: "link", style: "justify-content:flex-start;color:var(--verde-claro);padding:0", onclick: () => selecionarVisao("equipes") }, ["Gerenciar políticas →"]),
-    ]);
-    conteudo.replaceChildren(apresentacao, indicadores, analise, tabelaRecentes, h("div", { class: "grade-atividade" }, [atividade, politica]), h("div", { class: "rodape" }, [
+    conteudo.replaceChildren(apresentacao, corpo, h("div", { class: "rodape" }, [
         h("span", {}, ["SafeMask · Seus dados ficam onde devem estar. Seguros."]),
         h("span", { class: "seguranca" }, [icone("lock", 10), "Criptografia ponta a ponta"]),
     ]));
+    ativarPreviews(conteudo);
 }
 // -------------------------------------------------------------- equipes ---
 async function telaEquipes(conteudo) {

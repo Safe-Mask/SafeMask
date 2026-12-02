@@ -49,15 +49,17 @@ class ConfigService:
         return f"pasta_base={pasta} porta={self.porta} equipe={self.equipe_padrao!r}"
 
 
+def _diretorio_execucao() -> Path:
+    """Onde o service.yaml mora: ao lado do exe ou no cwd em dev."""
+    if getattr(sys, "frozen", False):  # PyInstaller
+        return Path(sys.executable).resolve().parent
+    return Path.cwd()
+
+
 def _caminho_yaml() -> Path | None:
     """service.yaml ao lado do executavel empacotado (ou no cwd em dev)."""
-    if getattr(sys, "frozen", False):  # PyInstaller
-        candidato = Path(sys.executable).resolve().parent / NOME_ARQUIVO
-        if candidato.is_file():
-            return candidato
-        return None
-    local = Path.cwd() / NOME_ARQUIVO
-    return local if local.is_file() else None
+    candidato = _diretorio_execucao() / NOME_ARQUIVO
+    return candidato if candidato.is_file() else None
 
 
 def _int(valor, chave: str, invalida: list[str]) -> int | None:
@@ -164,3 +166,39 @@ def carregar(env: dict | None = None) -> ConfigService:
             ", ".join(config.invalida),
         )
     return config
+
+
+def salvar_pasta_base(pasta_base: str | Path, caminho: Path | None = None) -> Path:
+    """Grava `pasta_base` no service.yaml sem perder as outras chaves.
+
+    A escrita e atomica (arquivo temporario + replace) para que um desligamento
+    no meio nao deixe o yaml truncado. Um yaml existente mas ilegivel vira
+    ValueError em vez de ser sobrescrito: apagar configuracao do admin em
+    silencio e pior do que pedir para corrigir o arquivo.
+    """
+    destino = Path(caminho) if caminho is not None else _diretorio_execucao() / NOME_ARQUIVO
+
+    dados: dict = {}
+    if destino.is_file():
+        import yaml
+
+        try:
+            lido = yaml.safe_load(destino.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001 - yaml quebrado precisa de mensagem clara
+            raise ValueError(f"{destino} ilegivel: {exc}") from exc
+        if lido is not None and not isinstance(lido, dict):
+            raise ValueError(f"{destino} precisa conter um mapa YAML.")
+        dados = lido or {}
+
+    dados["pasta_base"] = str(Path(pasta_base).expanduser())
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    temporario = destino.with_name(f"{destino.name}.tmp")
+
+    import yaml
+
+    temporario.write_text(
+        yaml.safe_dump(dados, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    temporario.replace(destino)
+    return destino

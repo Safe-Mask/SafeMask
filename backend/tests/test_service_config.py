@@ -85,3 +85,33 @@ def test_valores_invalidos_sao_ignorados_e_avisados(tmp_path, monkeypatch):
     assert set(config.invalida) == {"porta", "intervalo_watch", "equipe_padrao", "pasta_base"}
     assert config.porta == 8000
     assert config.equipe_padrao == "Documentos da empresa"
+
+
+def test_salvar_pasta_base_preserva_as_outras_chaves(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "service.yaml").write_text(
+        "pasta_base: /antiga\nporta: 9000\nequipe_padrao: Contabilidade\n"
+        "intervalo_watch: 30\n",
+        encoding="utf-8",
+    )
+
+    service_config.salvar_pasta_base(tmp_path / "docs")
+
+    config = service_config.carregar(env={})
+    assert config.pasta_base == tmp_path / "docs"
+    assert config.porta == 9000
+    assert config.equipe_padrao == "Contabilidade"
+    assert config.intervalo_watch == 30
+
+
+def test_salvar_pasta_base_recusa_yaml_ilegivel_sem_sobrescrever(tmp_path, monkeypatch):
+    import pytest
+
+    monkeypatch.chdir(tmp_path)
+    original = "pasta_base: [\n  invalido\n"
+    (tmp_path / "service.yaml").write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        service_config.salvar_pasta_base(tmp_path / "docs")
+
+    assert (tmp_path / "service.yaml").read_text(encoding="utf-8") == original

@@ -10,6 +10,24 @@ export const USUARIO_DEMO = {
     email: "admin@safemask.demo",
 };
 const CHAVE_DEMO = "safemask_demo";
+const configuracaoDemo = {
+    pasta_base: "C:/SafeMask/inbox",
+    watch_ativo: true,
+    intervalo_watch: 10,
+    equipe_padrao: "Documentos da empresa",
+    ultimo_ciclo_em: "2026-10-29T14:18:00+00:00",
+    documentos_ultimo_ciclo: 2,
+    documentos_ingeridos: 8,
+    ultima_falha: null,
+    motivo: null,
+};
+function respostaConfiguracaoDemo(mensagem, ingeridosAgora = 0) {
+    return {
+        mensagem,
+        documentos_ingeridos_agora: ingeridosAgora,
+        ...configuracaoDemo,
+    };
+}
 export function emModoDemo() {
     if (new URLSearchParams(window.location.search).get("demo") === "1")
         return true;
@@ -66,6 +84,8 @@ const documentos = [
         criado_em: "2026-10-29T14:18:00+00:00",
         team_id: 2,
         equipe_nome: "Juridico",
+        origem: "pasta",
+        enviado_por_nome: null,
     },
     {
         doc_id: 7,
@@ -77,6 +97,8 @@ const documentos = [
         criado_em: "2026-10-29T13:42:00+00:00",
         team_id: 1,
         equipe_nome: "Financeiro",
+        origem: "pasta",
+        enviado_por_nome: null,
     },
     {
         doc_id: 6,
@@ -88,6 +110,8 @@ const documentos = [
         criado_em: "2026-10-28T17:05:00+00:00",
         team_id: 1,
         equipe_nome: "Financeiro",
+        origem: "pasta",
+        enviado_por_nome: null,
     },
     {
         doc_id: 5,
@@ -99,6 +123,8 @@ const documentos = [
         criado_em: "2026-10-28T11:20:00+00:00",
         team_id: 2,
         equipe_nome: "Juridico",
+        origem: "pasta",
+        enviado_por_nome: null,
     },
     {
         doc_id: 4,
@@ -110,6 +136,8 @@ const documentos = [
         criado_em: "2026-10-27T16:48:00+00:00",
         team_id: 1,
         equipe_nome: "Financeiro",
+        origem: "pasta",
+        enviado_por_nome: null,
     },
     {
         doc_id: 3,
@@ -121,6 +149,8 @@ const documentos = [
         criado_em: "2026-10-27T09:31:00+00:00",
         team_id: 2,
         equipe_nome: "Juridico",
+        origem: "pasta",
+        enviado_por_nome: null,
     },
     {
         doc_id: 2,
@@ -132,6 +162,8 @@ const documentos = [
         criado_em: "2026-10-26T15:12:00+00:00",
         team_id: 1,
         equipe_nome: "Financeiro",
+        origem: "pasta",
+        enviado_por_nome: null,
     },
     {
         doc_id: 1,
@@ -143,6 +175,8 @@ const documentos = [
         criado_em: "2026-10-24T10:00:00+00:00",
         team_id: 2,
         equipe_nome: "Juridico",
+        origem: "pasta",
+        enviado_por_nome: null,
     },
 ];
 const eventos = [
@@ -292,6 +326,8 @@ function adicionarDocumento(teamId, nivel, nome, bytes) {
         criado_em: new Date().toISOString(),
         team_id: teamId,
         equipe_nome: equipe?.nome ?? "Equipe",
+        origem: "upload",
+        enviado_por_nome: "Marina Alves",
     };
     documentos.unshift(documento);
     window.setTimeout(() => {
@@ -367,6 +403,21 @@ export function demoFetch(path, metodo = "GET", corpo) {
             token_type: "bearer",
             user: USUARIO_DEMO,
         });
+    }
+    if (rota === "/configuracao")
+        return json({ ...configuracaoDemo });
+    if (rota === "/configuracao/pasta-base" && metodo === "PUT") {
+        const caminho = String(dados.caminho ?? "").trim();
+        if (!caminho)
+            return erro(400, "Informe o caminho da pasta.");
+        configuracaoDemo.pasta_base = caminho;
+        configuracaoDemo.watch_ativo = true;
+        configuracaoDemo.motivo = null;
+        return json(respostaConfiguracaoDemo("Pasta monitorada atualizada."));
+    }
+    if (rota === "/configuracao/escanear" && metodo === "POST") {
+        configuracaoDemo.ultimo_ciclo_em = new Date().toISOString();
+        return json(respostaConfiguracaoDemo("Varredura concluida.", 0));
     }
     if (rota === "/documentos/censurados") {
         return json({

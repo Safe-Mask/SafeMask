@@ -170,6 +170,98 @@ def garantir_schema_documentos():
             )
 
 
+def garantir_schema_documentos_origem():
+    """Acrescenta `origem`/`enviado_por_user_id` e preenche os antigos.
+
+    Documentos que vieram do watch da pasta tem uma linha de auditoria com
+    `detalhe` iniciando em `watch_`; os demais nasceram de upload. O backfill
+    roda uma vez por boot e e idempotente (so toca linhas ainda sem origem
+    confiavel).
+    """
+    inspector = inspect(engine)
+    if "documentos" not in inspector.get_table_names():
+        return
+
+    colunas = {coluna["name"] for coluna in inspector.get_columns("documentos")}
+    with engine.begin() as conn:
+        if "origem" not in colunas:
+            sql = (
+                "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS "
+                "origem VARCHAR(20) NOT NULL DEFAULT 'upload'"
+            )
+            if engine.dialect.name == "sqlite":
+                sql = sql.replace("IF NOT EXISTS ", "")
+            conn.execute(text(sql))
+        if "enviado_por_user_id" not in colunas:
+            sql = (
+                "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS "
+                "enviado_por_user_id INTEGER REFERENCES usuario(user_id) ON DELETE SET NULL"
+            )
+            if engine.dialect.name == "sqlite":
+                sql = sql.replace("IF NOT EXISTS ", "")
+            conn.execute(text(sql))
+
+    _backfill_origem_documentos()
+
+
+def _backfill_origem_documentos() -> None:
+    inspector = inspect(engine)
+    tabelas = set(inspector.get_table_names())
+    if "log_auditoria" not in tabelas:
+        return
+
+    with engine.begin() as conn:
+        # `watch_` identifica a ingestao automatica da pasta base.
+        conn.execute(
+            text(
+                "UPDATE documentos SET origem = 'pasta' "
+                "WHERE origem = 'upload' AND doc_id IN ("
+                "  SELECT doc_id FROM log_auditoria "
+                "  WHERE doc_id IS NOT NULL AND detalhe LIKE 'watch!_%' ESCAPE '!'"
+                ")"
+            )
+        )
+        conn.execute(
+            text(
+                "UPDATE documentos SET enviado_por_user_id = ("
+                "  SELECT l.user_id FROM log_auditoria l "
+                "  WHERE l.doc_id = documentos.doc_id "
+                "    AND l.acao = 'upload_documento' "
+                "    AND (l.detalhe IS NULL OR l.detalhe NOT LIKE 'watch!_%' ESCAPE '!') "
+                "  ORDER BY l.log_id ASC LIMIT 1"
+                ") "
+                "WHERE enviado_por_user_id IS NULL AND origem = 'upload'"
+            )
+        )
+
+
+def recalcular_niveis_documentos(bind=None):
+    """Sobe o nivel de protecao pelo maior nivel exigido dos dados detectados.
+
+    Nunca diminui: um documento enviado como N4 continua N4 mesmo que o scan
+    so encontre dados de nivel 2. Documentos da pasta nascem N1 e sobem
+    conforme o conteudo. Idempotente.
+    """
+    bind = bind if bind is not None else engine
+    tabelas = set(inspect(bind).get_table_names())
+    if not {"documentos", "dado_sensivel"} <= tabelas:
+        return
+
+    with bind.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE documentos SET nivel_seguranca = ("
+                "  SELECT MAX(d.nivel_requerido) FROM dado_sensivel d "
+                "  WHERE d.doc_id = documentos.doc_id"
+                ") "
+                "WHERE status_processamento = 'CONCLUIDO' AND ("
+                "  SELECT MAX(d.nivel_requerido) FROM dado_sensivel d "
+                "  WHERE d.doc_id = documentos.doc_id"
+                ") > nivel_seguranca"
+            )
+        )
+
+
 def _ddl_adicionar_organizacao(dialecto: str) -> dict[str, str]:
     """DDL de `ALTER TABLE` por tabela, ajustado ao dialeto.
 

@@ -471,6 +471,9 @@ class DocumentScanner:
         logger.info(f"Scan Iniciado: {doc_name} (ID: {novo_doc.doc_id})")
         sensitive_count = 0
         cpf_censored_count = 0
+        # Nivel automatico: o maior nivel exigido entre os dados detectados.
+        # Nunca reduz o nivel que o documento ja tinha (upload manual, lote).
+        maior_nivel = 1
         paginas_para_pdf = []
 
         with pdfplumber.open(file_path) as pdf:
@@ -503,9 +506,11 @@ class DocumentScanner:
                             logger.info(f"{tipo} com digito verificador incorreto ignorado (pagina {page_num})")
                             continue
                         if segredo not in segredos_encontrados:
+                            nivel_dado = int(niveis.get(tipo, config['level']))
+                            maior_nivel = max(maior_nivel, nivel_dado)
                             count, coords = self._salvar_dado(
                                 db, novo_doc.doc_id, page, page_num,
-                                segredo, tipo, niveis.get(tipo, config['level']),
+                                segredo, tipo, nivel_dado,
                                 usando_ocr, ocr_data
                             )
                             sensitive_count += count
@@ -566,7 +571,8 @@ class DocumentScanner:
 
                         if tipo_ia in MAPA_ENTIDADES_NER and len(palavra_exata) > 2:
                             nivel, tipo_banco = MAPA_ENTIDADES_NER[tipo_ia]
-                            nivel = niveis.get(tipo_banco, nivel)
+                            nivel = int(niveis.get(tipo_banco, nivel))
+                            maior_nivel = max(maior_nivel, nivel)
                             if palavra_exata not in segredos_encontrados:
                                 count, coords = self._salvar_dado(
                                     db, novo_doc.doc_id, page, page_num,
@@ -615,6 +621,11 @@ class DocumentScanner:
             logger.error("Nenhuma pagina processada para gerar PDF tarjado.")
 
         novo_doc.cpf_censurados = cpf_censored_count
+        novo_doc.nivel_seguranca = max(
+            int(nivel_seguranca or 1),
+            int(novo_doc.nivel_seguranca or 1),
+            maior_nivel,
+        )
 
         return {
             "doc_id": novo_doc.doc_id,

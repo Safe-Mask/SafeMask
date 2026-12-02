@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
-from app.core import cifra, fila, politica_niveis, tenancy
+from app.core import cifra, fila, politica_niveis, tenancy, watch_manager
 from app.core.audit import (
     ACAO_LISTAR_DOCUMENTOS,
     ACAO_UPLOAD,
@@ -130,7 +130,12 @@ async def upload_documento(
         # O scanner tira a extensao do `nome_original`, que aqui e o titulo
         # digitado e nao tem extensao: o principal ficava com ela vazia.
         db.query(Documento).filter(Documento.doc_id == resultado["doc_id"]).update(
-            {Documento.extensao: extensao.lstrip(".").lower()}, synchronize_session=False
+            {
+                Documento.extensao: extensao.lstrip(".").lower(),
+                Documento.origem: "upload",
+                Documento.enviado_por_user_id: usuario_atual.user_id,
+            },
+            synchronize_session=False,
         )
 
         db.commit()
@@ -235,6 +240,46 @@ def caminho_armazenado(documento: Documento) -> Path:
     return candidatos[0]
 
 
+def _docs_autorizados_por_hash(
+    db: Session, usuario: Usuario, hashes: set[str]
+) -> dict[str, Documento]:
+    """Documentos ativos que o usuario pode ver, indexados pelo hash do PDF.
+
+    A arvore le a pasta no disco, mas so mostra arquivo cujo hash corresponde
+    a um Documento de uma equipe do usuario (e da mesma organizacao). Arquivo
+    de outra equipe, ainda nao ingerido ou apagado fica de fora: o nome dele
+    nao vaza pelo navegador de pastas.
+    """
+    if not hashes:
+        return {}
+
+    team_ids = (
+        db.query(UsuarioEquipe.team_id)
+        .filter(UsuarioEquipe.user_id == usuario.user_id)
+        .distinct()
+    )
+    linhas = (
+        db.query(Documento)
+        .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
+        .join(Equipe, Equipe.team_id == UsuarioEquipe.team_id)
+        .filter(
+            Documento.hash_documento.in_(hashes),
+            Documento.ativo.is_(True),
+            UsuarioEquipe.team_id.in_(team_ids),
+            Equipe.organizacao_id == usuario.organizacao_id,
+        )
+        .all()
+    )
+    return {documento.hash_documento: documento for documento in linhas}
+
+
+def _nome_uploader(db: Session, documento: Documento) -> str | None:
+    if not documento.enviado_por_user_id:
+        return None
+    usuario = db.get(Usuario, documento.enviado_por_user_id)
+    return usuario.nome if usuario else None
+
+
 def equipe_do_documento(db: Session, documento: Documento) -> Equipe | None:
     """Equipe dona do documento, sem atravessar o tenant.
 
@@ -336,12 +381,15 @@ def listar_documentos_censurados(
             Documento.criado_em,
             Documento.tamanho_bytes,
             Documento.status_processamento,
+            Documento.origem,
+            Usuario.nome.label("enviado_por_nome"),
             Equipe.team_id,
             Equipe.nome.label("equipe_nome"),
             UsuarioEquipe.user_team_id,
         )
         .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
         .join(Equipe, Equipe.team_id == UsuarioEquipe.team_id)
+        .outerjoin(Usuario, Usuario.user_id == Documento.enviado_por_user_id)
         .filter(UsuarioEquipe.team_id.in_(team_ids))
         .order_by(Documento.criado_em.desc())
         .all()
@@ -363,12 +411,141 @@ def listar_documentos_censurados(
                 "tamanho_bytes": row.tamanho_bytes,
                 "status_processamento": row.status_processamento,
                 "criado_em": iso_utc(row.criado_em),
+                "origem": row.origem,
+                "enviado_por_nome": row.enviado_por_nome,
                 "team_id": row.team_id,
                 "equipe_nome": row.equipe_nome,
                 "user_team_id": row.user_team_id,
             }
             for row in documentos
         ],
+    }
+
+
+@router.get("/arvore")
+def arvore_da_pasta(
+    caminho: str = "",
+    db: Session = Depends(get_db),
+    usuario_atual: Usuario = Depends(get_current_user),
+):
+    """Navega a pasta base monitorada, pasta por pasta.
+
+    O navegador le o disco (a fonte da verdade), mas so devolve documento que
+    o usuario pode acessar: o hash do PDF precisa casar com um `Documento` de
+    uma equipe dele na mesma organizacao. Assim o cliente mostra a estrutura
+    de pastas sem vazar nomes de arquivos de outras equipes.
+    """
+    status_watch = watch_manager.obter_gerenciador().status()
+    pasta_base = status_watch.get("pasta_base")
+    if not pasta_base:
+        return {
+            "pasta_base": None,
+            "caminho_atual": "",
+            "pai": None,
+            "pastas": [],
+            "documentos": [],
+            "motivo": status_watch.get("motivo") or "Pasta base nao configurada.",
+        }
+
+    base = Path(pasta_base).expanduser().resolve()
+    if not base.is_dir():
+        return {
+            "pasta_base": str(base),
+            "caminho_atual": "",
+            "pai": None,
+            "pastas": [],
+            "documentos": [],
+            "motivo": f"Pasta nao encontrada: {base}",
+        }
+
+    relativo = (caminho or "").strip().strip("/")
+    alvo = (base / relativo).resolve() if relativo else base
+    try:
+        alvo.relative_to(base)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Caminho fora da pasta monitorada.",
+        ) from exc
+
+    if not alvo.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pasta nao encontrada.",
+        )
+
+    pastas: list[dict] = []
+    arquivos: list[Path] = []
+    try:
+        entradas = sorted(alvo.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Nao foi possivel ler a pasta: {exc}",
+        ) from exc
+
+    for entrada in entradas:
+        if entrada.name.startswith("."):
+            continue
+        if entrada.is_dir():
+            try:
+                pdfs = sum(
+                    1
+                    for item in entrada.rglob("*")
+                    if item.is_file() and item.suffix.lower() == ".pdf"
+                )
+            except OSError:
+                pdfs = 0
+            pastas.append({
+                "nome": entrada.name,
+                "caminho": str(entrada.relative_to(base)),
+                "pdfs": pdfs,
+            })
+        elif entrada.is_file() and entrada.suffix.lower() == ".pdf":
+            arquivos.append(entrada)
+
+    por_hash: dict[str, Path] = {}
+    for arquivo in arquivos:
+        try:
+            hash_arquivo = hashlib.sha256(arquivo.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        por_hash[hash_arquivo] = arquivo
+
+    documentos = []
+    for hash_arquivo, documento in _docs_autorizados_por_hash(
+        db, usuario_atual, set(por_hash)
+    ).items():
+        arquivo = por_hash.get(hash_arquivo)
+        if arquivo is None:
+            continue
+        documentos.append({
+            "doc_id": documento.doc_id,
+            "nome": arquivo.name,
+            "nome_original": documento.nome_original,
+            "extensao": documento.extensao,
+            "status_processamento": documento.status_processamento,
+            "nivel_seguranca": documento.nivel_seguranca,
+            "origem": documento.origem,
+            "enviado_por_nome": _nome_uploader(db, documento),
+            "criado_em": iso_utc(documento.criado_em),
+            "preview_url": f"/documentos/censurados/{documento.doc_id}/arquivo",
+        })
+    documentos.sort(key=lambda item: item["nome"].lower())
+
+    pai = None
+    if relativo:
+        pai = str(Path(relativo).parent)
+        if pai == ".":
+            pai = ""
+
+    return {
+        "pasta_base": str(base),
+        "caminho_atual": relativo,
+        "pai": pai,
+        "pastas": pastas,
+        "documentos": documentos,
+        "motivo": None,
     }
 
 
@@ -418,6 +595,8 @@ def obter_documento_censurado(
         "chave_criptografica": documento.chave_criptografica,
         "criado_em": iso_utc(documento.criado_em),
         "status_processamento": documento.status_processamento,
+        "origem": documento.origem,
+        "enviado_por_nome": _nome_uploader(db, documento),
         "autor_nome": autor.nome if autor else None,
         "equipe": {
             "team_id": equipe.team_id if equipe else None,
@@ -446,11 +625,20 @@ def obter_arquivo_documento_censurado(
             detail="Arquivo não encontrado ou sem acesso.",
         )
 
+    # Enquanto o scan roda, `caminho_storage` fica vazio. `Path("")` resolve
+    # para o cwd, que existe mas e um diretorio: sem esta guarda, o FileResponse
+    # estoura 500 em vez de avisar que o documento ainda esta sendo processado.
+    if not documento.caminho_storage:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Documento ainda em processamento.",
+        )
+
     caminho = Path(documento.caminho_storage)
     if not caminho.is_absolute():
         caminho = Path.cwd() / caminho
 
-    if not caminho.exists():
+    if not caminho.is_file():
         registrar(
             db, request, usuario_atual.user_id, ACAO_VER_CENSURADO,
             documento=documento, resultado=RESULTADO_FALHA,
@@ -822,6 +1010,8 @@ async def upload_documentos_lote(
             caminho_storage="",
             status_processamento=STATUS_AGUARDANDO,
             cpf_censurados=0,
+            origem="upload",
+            enviado_por_user_id=usuario_atual.user_id,
         )
         db.add(documento)
         criados.append(documento)

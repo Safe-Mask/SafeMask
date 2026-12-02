@@ -20,9 +20,9 @@ os PDFs tarjados correspondentes ao nivel da equipe dele.
 O pacote ja inclui SQLite e o modelo NER (`safemask-ner`). Nao ha
 dependencia de Docker ou de banco Postgres.
 
-## 2. service.yaml
+## 2. service.yaml (opcional)
 
-Crie `service.yaml` ao lado do exe:
+O `service.yaml` pode ser criado ao lado do exe para ja subir tudo pronto:
 
 ```yaml
 # Pasta de rede onde caem os documentos da empresa (o scanner digitaliza aqui).
@@ -36,9 +36,11 @@ intervalo_watch: 10
 ```
 
 Sem esse arquivo o servico sobe com os padroes (pasta base desligada,
-porta 8000). Valores invalidos sao ignorados com aviso no log — o boot
-nunca quebra por causa do yaml. Em cada campo vale tambem a variavel de
-ambiente correspondente (`SERVICE_PASTA_BASE`, `SERVICE_PORTA`,
+porta 8000) e a pasta pode ser escolhida direto no app pelo admin (secao
+3.1). O app grava a escolha no mesmo `service.yaml` sem reiniciar o
+servico. Valores invalidos sao ignorados com aviso no log — o boot nunca
+quebra por causa do yaml. Em cada campo vale tambem a variavel de ambiente
+correspondente (`SERVICE_PASTA_BASE`, `SERVICE_PORTA`,
 `SERVICE_INTERVALO_WATCH`, `SERVICE_EQUIPE_PADRAO`), que sobrepoe o yaml.
 
 ## 3. Primeiro acesso (admin)
@@ -55,6 +57,25 @@ No primeiro boot, com o banco ainda sem usuarios, o servico cria:
 Enquanto a senha provisoria nao for trocada, TODA chamada fora de
 `/auth/*` responde `403 {"detail": "Troque a senha..."}`. O client mostra
 a tela de troca de senha no primeiro uso. O aviso so aparece na instalacao nova (seed idempotente).
+
+## 3.1 Escolher a pasta pelo app
+
+Depois do login, o admin (cargo lider) abre **Configurações** no topo do
+client e clica em **Escolher pasta**. O seletor nativo devolve o caminho
+local, o servico valida, grava `pasta_base` no `service.yaml` e sobe o
+watch na hora, sem reiniciar. A tela mostra o estado real:
+
+- **Monitorando**: watch ativo, intervalo e ultimo ciclo;
+- **Watch parado** / **Não configurada**: motivo da falha e como corrigir;
+- **Escanear agora**: forca um ciclo imediato sem esperar o intervalo.
+
+Na tela **Documentos** aparece a pasta monitorada e a lista se atualiza
+sozinha a cada 5s enquanto o watch estiver ativo (inclusive sem documentos
+pendentes). O caminho escolhido e local ao servico: no MVP, app e servico
+rodam na mesma maquina.
+
+> Para dev/teste, defina `SAFEMASK_ADMIN_SENHA` antes do primeiro boot
+> para criar o admin com uma senha conhecida em vez da aleatoria do log.
 
 ## 4. Pasta base
 
@@ -113,11 +134,24 @@ Para conhecer o produto sem servidor, use **Entrar em modo demonstracao** na
 tela de primeiro uso (ou abra o Vite com `?demo=1`). O modo demo roda dentro do
 proprio app, com dados ficticios, sem backend e sem frontend web separado.
 
+Para testar o fluxo completo localmente (Linux/macOS/WSL), rode:
+
+```bash
+scripts/dev_local.sh
+```
+
+O script sobe o backend em `http://127.0.0.1:8000`, cria a pasta de teste
+`.dados/inbox` e, se ainda nao existir, um `backend/service.yaml` apontando
+para ela. Usa `SAFEMASK_ADMIN_SENHA` (padrao `SafeMask123!` em banco novo) e
+abre o client Tauri. Coloque PDFs em `.dados/inbox` ou escolha outra pasta em
+**Configurações → Escolher pasta** (a escolha fica gravada no `service.yaml`).
+
 No client, alem dos downloads censurado/parcial:
 
 - **Documentos**: lider/supervisor enviam varios PDFs de uma vez para uma
   equipe; a lista mostra o status da fila (`Na fila`, `Processando`,
-  `Concluido`, `Erro`) e se atualiza sozinha enquanto houver pendencia;
+  `Concluido`, `Erro`) e se atualiza sozinha enquanto houver pendencia ou
+  enquanto o watch da pasta monitorada estiver ativo;
 - **Painel**: metricas das equipes auditaveis (documentos por nivel/status,
   acessos negados por acao, top tipos de dado). Membro comum recebe 403.
 - **Equipes/Auditoria**: criam equipes/membros/cargos/politicas e exportam

@@ -68,18 +68,22 @@ class IngestorPasta:
         self.vinculo = vinculo
         self.agendar = agendar
         self._avisos: dict[str, str] = {}
+        # O watch roda em thread e o "escanear agora" pode rodar junto: sem a
+        # trava, dois ciclos poderiam ver o mesmo hash como novo e duplicar.
+        self._trava_ciclo = threading.Lock()
 
     # --- ciclo ------------------------------------------------------------
 
     def ciclo(self, db: Session, request=None) -> int:
         """Uma varredura completa. Devolve quantos documentos foram criados."""
-        criados = 0
-        for caminho in sorted(self.dir_base.rglob("*.pdf")):
-            if not caminho.is_file():
-                continue
-            if self._ingestar(db, caminho, request):
-                criados += 1
-        return criados
+        with self._trava_ciclo:
+            criados = 0
+            for caminho in sorted(self.dir_base.rglob("*.pdf")):
+                if not caminho.is_file():
+                    continue
+                if self._ingestar(db, caminho, request):
+                    criados += 1
+            return criados
 
     def _ingestar(self, db: Session, caminho: Path, request=None) -> Documento | None:
         try:
@@ -107,6 +111,7 @@ class IngestorPasta:
             hash_documento=hash_documento,
             caminho_storage="",
             status_processamento=STATUS_AGUARDANDO,
+            origem="pasta",
         )
         db.add(documento)
         db.flush()
@@ -171,10 +176,19 @@ class ServicoWatch:
     ganchos de boot do servico.
     """
 
-    def __init__(self, ingestor: IngestorPasta, sessionmaker, intervalo: int = 10):
+    def __init__(
+        self,
+        ingestor: IngestorPasta,
+        sessionmaker,
+        intervalo: int = 10,
+        ao_ciclo=None,
+        ao_falha=None,
+    ):
         self.ingestor = ingestor
         self.sessionmaker = sessionmaker
         self.intervalo = max(1, intervalo)
+        self.ao_ciclo = ao_ciclo
+        self.ao_falha = ao_falha
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -201,11 +215,18 @@ class ServicoWatch:
             try:
                 db = self.sessionmaker()
                 try:
-                    self.ingestor.ciclo(db)
+                    criados = self.ingestor.ciclo(db)
                 finally:
                     db.close()
-            except Exception:  # noqa: BLE001 - o watch nunca derruba o servico
+                if self.ao_ciclo:
+                    self.ao_ciclo(criados)
+            except Exception as exc:  # noqa: BLE001 - o watch nunca derruba o servico
                 logger.exception("Ciclo do watch falhou")
+                if self.ao_falha:
+                    try:
+                        self.ao_falha(str(exc))
+                    except Exception:  # noqa: BLE001 - status nunca derruba o watch
+                        logger.exception("Falha ao registrar o erro do watch")
             self._stop.wait(self.intervalo)
 
 
