@@ -10,6 +10,7 @@ const filterTo = document.getElementById('filterTo');
 const clearFiltersBtn = document.getElementById('clearFiltersBtn');
 const exportCsvBtn = document.getElementById('exportCsvBtn');
 const totalPill = document.getElementById('totalPill');
+const retencaoAviso = document.getElementById('retencaoAviso');
 const pageLabel = document.getElementById('pageLabel');
 const feedback = document.getElementById('feedback');
 const emptyState = document.getElementById('emptyState');
@@ -167,6 +168,12 @@ function renderEvents(data) {
     state.paginas = data.paginas || 0;
 
     totalPill.textContent = `${data.total || 0} evento(s)`;
+    // Retencao LGPD (#99): o prazo vem da API, numero inteiro.
+    const dias = Number(data.retencao_dias);
+    if (retencaoAviso && Number.isInteger(dias) && dias > 0) {
+        retencaoAviso.textContent = `Os registros ficam guardados por ${dias} dias e depois são apagados automaticamente (LGPD).`;
+        retencaoAviso.hidden = false;
+    }
     pageLabel.textContent = state.paginas ? `Página ${data.pagina} de ${state.paginas}` : '';
 
     if (!eventos.length) {

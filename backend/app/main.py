@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware import Middleware
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.core import retencao_auditoria
 from app.core.config import CORS_ORIGIN_REGEX, CORS_ORIGINS, descrever
 from app.core.http_headers import HeadersSegurancaMiddleware
 from app.database import (
@@ -77,6 +78,17 @@ garantir_indices()
 seed_cargos()
 
 logger.info("Configuracao ativa: %s", descrever())
+
+@app.on_event("startup")
+def iniciar_expurgo_da_auditoria():
+    """Retencao da trilha (LGPD): expurgo ao subir e uma vez por dia (#99)."""
+    retencao_auditoria.iniciar_agendamento()
+
+
+@app.on_event("shutdown")
+def parar_expurgo_da_auditoria():
+    retencao_auditoria.parar_agendamento()
+
 
 app.include_router(auth.router)
 app.include_router(dashboard.router)

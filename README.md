@@ -241,6 +241,15 @@ SAFEMASK_PASTA_UPLOADS=/srv/safemask/uploads
 
 Caminho relativo parte de `backend/`. Os arquivos são localizados pelo nome dentro dessa pasta, então mover a pasta inteira não exige alterar o banco. Detalhes em `documentation/decisoes/armazenamento-dos-arquivos.md`.
 
+**Opcional — retenção da trilha de auditoria (LGPD):** os registros de `log_auditoria` mais antigos que o prazo são apagados automaticamente, quando a API sobe e depois uma vez por dia.
+
+```env
+AUDITORIA_RETENCAO_DIAS=365          # padrão 365; nunca menos de 180 (Marco Civil da Internet, art. 15)
+AUDITORIA_EXPURGO_INTERVALO_HORAS=24 # padrão 24; 0 desliga o agendamento
+```
+
+Para rodar o expurgo na hora: `python -m app.tarefas.expurgar_auditoria` (de dentro de `backend/`). Detalhes em `documentation/decisoes/retencao-da-auditoria.md`.
+
 Não reutilize segredos de exemplo. Nunca versionar `.env`, tokens ou chaves. No Compose, a chave JWT pode ser gerada no volume `segredos`; fora do desenvolvimento, configure uma chave forte pelo ambiente.
 
 **Teste o Backend:**
@@ -483,7 +492,11 @@ controles técnicos existentes; não demonstram, por si só, conformidade legal.
 - **Criptografia em repouso não comprovada**: os PDFs originais e derivados são
   guardados em arquivos locais. O SHA-256 identifica o original; o campo
   `chave_criptografica` não comprova cifragem. JWT e bcrypt têm outras finalidades.
-- Consentimento, retenção, direitos do titular, portabilidade, segurança de
+- **Retenção da trilha de auditoria (implementada, #99)**: os registros de quem fez o quê
+  ficam guardados por um prazo configurável (padrão 365 dias, mínimo legal de 180) e
+  depois são apagados automaticamente. A retenção dos documentos e dos demais dados
+  ainda não tem prazo automático.
+- Consentimento, retenção dos demais dados, direitos do titular, portabilidade, segurança de
   backups e adequação do tratamento exigem avaliação antes de uso real.
 - Na apresentação utilizar apenas dados fictícios. Para Gemini, seguir a
   [decisão de uso seguro](documentation/decisoes/uso-seguro-gemini.md).
@@ -495,6 +508,7 @@ controles técnicos existentes; não demonstram, por si só, conformidade legal.
 - [Recuperação operacional (#158)](documentation/operacao/recuperacao-operacional.md)
 - [Rollback por versão (#162)](documentation/operacao/rollback-por-versao.md)
 - [Esquema JSON proposto para logs (#146)](documentation/decisoes/esquema-logs-json.md)
+- [Retenção da trilha de auditoria (#99)](documentation/decisoes/retencao-da-auditoria.md)
 - [Validação local de issues e achado de segurança (#284)](documentation/validacao/issues-validacao-dezembro.md)
 - [Evidências de RBAC e perfis por equipe (#235, #87)](documentation/validacao/rbac-perfis-e-equipes.md)
 - [Perfil de índices e consultas críticas (#213)](documentation/validacao/indices-e-consultas.md)
