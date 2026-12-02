@@ -1,7 +1,7 @@
 # PLANO SERVIDOR — SafeMask como serviço documental da empresa
 
 > **Supersedes `PLANO_AVANCADO.md`** (multi-tenant SaaS). Nova direção acordada com o professor.
-> Última revisão: 2026-10-22 · estado do repo: `main @ 87d8157`, 326 testes verdes, ruff limpo.
+> Revisão documental: 01/12/2026 · referência `main @ 4f50bd1`. Os estados abaixo foram conferidos no código; a revisão documental inicial não executou a suíte. A [validação local posterior](documentation/validacao/issues-validacao-dezembro.md) registra testes e pendências; não comprova prontidão para produção.
 
 ---
 
@@ -17,7 +17,7 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
   (login próprio mantido) e entrega a **versão censurada adequada** para ela
 - Auditoria de "quem pediu o quê e que versão recebeu" é requisito de venda
 - Frontend existe, mas é **painel administrativo simples, por empresa** — não é o produto
-- Deploy cloud (Render/Vercel) **cortado** — tudo on-premise
+- Direção de deploy: servidor próprio (on-premise). O fluxo legado Render/Vercel ainda existe no código e não foi removido nesta revisão.
 
 ### Fundação que já existe e sustenta o modelo
 
@@ -27,9 +27,9 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
 | Reconstrução por persona | `DocumentScanner.gerar_pdf_parcial()` + `GET /documentos/{id}/parcial` | **Já é o fluxo pedido pelo professor** — só falta virar o fluxo padrão |
 | Política de visibilidade | `PoliticaNivel` (tipo_entidade → nivel_requerido, por equipe) | Ajuste fino sem código |
 | RBAC/níveis | `Cargo` (membro=1, supervisor=2, líder=3), `UsuarioEquipe`, `autorizacao.py` | "Quem pede" já tem identificação segura |
-| Auditoria | `log_auditoria` (+ rotas consulta/CSV) | Trilha pronta, falta formalizar no download |
-| Detector 100% local | regex + validadores de dígito + NER treinado pelo projeto (`scanner/safemask-ner/`) | Roda offline no servidor do cliente, zero API paga |
-| Migrações no boot | `database.py` (`criar_tabelas` + `garantir_schema_*`) | Instalação "roda e pronto" |
+| Auditoria | `log_auditoria` (+ rotas consulta/CSV) | Registra ações e versões; retenção e recuperação ainda precisam de validação |
+| Detecção existente | regex + validadores, OCR Tesseract e NER local opcional (`backend/scanner/scanner.py`) | O Compose padrão não inclui NER; a integração Gemini por API é uma entrega pendente |
+| Migrações no boot | `app/main.py` + `database.py` (`create_all` + `garantir_schema_*`) | Migrações incrementais no boot; restore e compatibilidade precisam de teste |
 
 ---
 
@@ -41,10 +41,10 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
   - `POST /documentos/upload/lote` — multipart com vários PDFs numa requisição
   - Validação (magic bytes `%PDF-`, 20 MB) reaproveitada de `core/uploads.py`
   - Retorna `doc_id` + status inicial para cada arquivo
-- [x] **1.2 Fila de processamento**
+- [x] **1.2 Fila em memória (recuperação após reinício pendente, #282)**
   - ThreadPoolExecutor (1–2 workers — scan/OCR são pesados) em `core/fila.py` (novo)
-  - `status_processamento`: `pendente → processando → pronto | erro`, progresso persistido por doc
-  - Endpoint de status (`GET /documentos/{id}` já existe — só expor fila/retry nos metadados)
+  - `status_processamento`: `AGUARDANDO → PROCESSANDO → CONCLUIDO | ERRO`, status persistido por doc; a tarefa em execução fica na memória
+  - Expor status e recuperação/retry à UI; atualmente a listagem apresenta status, detalhes do documento pela rota `GET /documentos/censurados/{id}`
   - Falha isolada por arquivo: um PDF quebrado não trava o lote
 - [x] **1.3 Download dinâmico como padrão**
   - `GET /parcial` promove a entrega principal (original só nível ≥ 3, tarjado fixo como fallback defensivo)
@@ -56,19 +56,19 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
   - `test_upload_lote.py`: lote com 3 PDFs (1 quebrado de propósito), fila processa, status correto
   - `test_entrega_niveis.py`: mesmo doc pedido por 3 cargos → 3 versões certas + cache reutilizável
   - e2e (`scripts/e2e.py`) atualizado com o fluxo lote→scan→pedidos por nível
-- [ ] **1.6 Painel (mínimo necessário)**
+- [ ] **1.6 Painel (mínimo necessário, #283)**
   - Wizard de upload aceita múltiplos arquivos + fila visível (status em tempo real, polling)
   - Lista de documentos passa a priorizar "abrir versão conforme meu nível" (comportamento atual já ok — revisar textos pra cara de painel admin, não app de usuário)
 
 ## FASE 2 — On-premise de verdade (dep. Fase 1)
 
-- [ ] **2.1 Docker-compose**: container backend+frontend + Postgres local + Tesseract `por` no build; NER embutido
-- [ ] **2.2 Frontend servido pelo backend**: FastAPI estático a partir da raiz (landing `index.html` incluso) — `config.js` detecta mesmo host
-- [ ] **2.3 Seed de instalação**: script/flag no boot cria organização única + usuário admin (senha inicial forçada a trocar no 1º login)
-- [ ] **2.4 Suporte a `DATABASE_URL` local** (Postgres no compose; SQLite p/ dev rápido se der)
+- [x] **2.1 Docker Compose**: serviços `db`, `api` e `web`, volumes persistentes e Tesseract `por` no build. NER não embutido; o fluxo Gemini segue pendente.
+- [x] **2.2 Telas locais**: nginx serve a raiz e o frontend; `config.js` usa a API local. Não é necessário servir os estáticos pelo FastAPI para a demo.
+- [ ] **2.3 Seed de instalação (#285)**: existe `app.tarefas.popular_demo` para dados fictícios; administrador inicial e cadastro de membros da mesma empresa ainda precisam de implementação/validação. O cadastro público atual cria uma organização por cadastro.
+- [x] **2.4 Suporte a `DATABASE_URL` local**: PostgreSQL no Compose; SQLite é usado em testes.
 - [ ] **2.5 Limpeza cloud**: remover `render.yaml`, `vercel.json`, `scripts/warmup.sh`, referências Neon/Render de `docs/` e README
 - [ ] **2.6 E-mail opcional**: Brevo só com env ativa; recuperação de senha por admin do painel (ou desativada)
-- [ ] **2.7 Guia de instalação**: `docs/instalacao.md` — requisitos, compose up, seed, Tesseract, primeiro acesso
+- [x] **2.7 Guia de demonstração**: [documentation/como-testar.md](documentation/como-testar.md) — requisitos, Compose, seed fictício, Tesseract e primeiro acesso; teste pela equipe ainda necessário.
 
 ## FASE 3 — Watch de pasta (dep. Fase 2)
 
@@ -90,16 +90,42 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
 - Multi-tenant SaaS / isolamento por organização nas rotas (aqui 1 instalação = 1 empresa) — ver plano antigo em `PLANO_AVANCADO.md`
 - Firewalls de rede, DLP de sistema de arquivos, monitorar máquina usada — fora de escopo
 - Frontend mobile/desktop — painel web simples basta
-- CI/CD Render; free-tier warmup
+- CI/CD Render e free-tier warmup como alvo de implantação. Os arquivos legados ainda permanecem.
 
 ## Riscos / decisões abertas
 
 - [x] Identidade = login próprio (decidido com usuário) → auth atual fica
 - [x] Ingestão = bulk agora, watch depois (decidido)
-- [x] Deploy = só on-premise, cloud cortado (decidido)
-- [ ] Demo pro professor: rodar em servidor local/VM com compose (segurar 2 containers + OCR) — definir host antes da apresentação
-- [ ] "Nunca guardar original legível no disco": hoje original fica em `uploads/originais/`; se exigência do cliente, cifra por chave gerida no boot — decidir na Fase 2
+- [x] Deploy = alvo on-premise (decidido; configurações cloud legadas ainda presentes)
+- [ ] Demo pro professor: rodar em servidor local/VM com Compose (3 serviços + OCR) — definir host antes da apresentação
+- [ ] "Nunca guardar original legível no disco": hoje o original fica em `uploads/originais/` (pasta configurável); cifragem em repouso é pendente (#132), e o campo de chave/hash não prova criptografia.
 - [ ] Grande volume (milhares de PDFs): OCR sequencial pode demorar dias — avaliar workers paralelos por página na Fase 1.2 se caso real pedir
+
+## Entrega com Gemini e critérios de segurança (#281, #278)
+
+A integração por API é o objetivo atualizado do MVP, não uma capacidade
+encontrada na revisão da main. Não há cliente, SDK ou configuração Gemini
+implementados no código atual. Não configurar chaves nem enviar documentos
+a serviços externos nesta demonstração. O NER local continua como opção
+legada e a demo em Docker usa regex, validação e OCR.
+
+| Issue | Estado verificável / critério restante |
+| --- | --- |
+| #86 | Integração Gemini via API ainda necessária; validar detecções e tarjas, tratamento de limites/indisponibilidade, sem dados reais. |
+| #278 | Política de dados fictícios e aprovação para uso real: [decisão](documentation/decisoes/uso-seguro-gemini.md). |
+| #280 | Hash SHA-256 é persistido; conferir integridade antes de entregar e registrar falhas ainda precisa de validação. |
+| #282 | Fila em memória; recuperar documentos pendentes após reinício sem duplicar tarefas. |
+| #283 | API de lote existe; UI com acompanhamento individual ainda pendente. |
+| #284 | Testar remoção efetiva de conteúdo em PDFs textuais e digitalizados, incluindo integração Gemini quando existir. |
+| #285 | Definir admin inicial e membros da mesma empresa, sem credenciais fixas. |
+
+A entrega de hoje não garante LGPD, anonimização integral, criptografia em
+repouso, recuperação de fila nem prontidão para uso empresarial. Usar
+[o roteiro local](documentation/como-testar.md). Para operação futura:
+[recuperação](documentation/operacao/recuperacao-operacional.md) e
+[rollback](documentation/operacao/rollback-por-versao.md).
+
+---
 
 ## Convenções mantidas
 
