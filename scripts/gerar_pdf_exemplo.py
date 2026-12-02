@@ -88,6 +88,7 @@ def _pdf_somente_imagem(texto: str) -> bytes:
     for linha in texto.splitlines():
         draw.text((80, y), linha, fill="black", font=fonte)
         y += 56
+    _DESTINO_TMP.mkdir(parents=True, exist_ok=True)
     img.save(_DESTINO_TMP / "_receita_scan.png", format="PNG")  # so p/ inspecao
     import io
 

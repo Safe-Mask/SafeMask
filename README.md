@@ -42,6 +42,43 @@ Original cifrado, nunca exposto              admin: config + auditoria
 4. **Auditoria** — todo pedido (concedido ou negado) registra quem, o quê e
    qual versão recebeu
 
+## Deploy (ambiente no ar)
+
+| Item | URL |
+| --- | --- |
+| Landing page | https://safe-mask.vercel.app/ |
+| App (login) | https://safe-mask.vercel.app/frontend/html/auth/login.html |
+| Painel | https://safe-mask.vercel.app/frontend/html/dashboard.html |
+| API | https://safemask-backend.onrender.com |
+| Docs da API | https://safemask-backend.onrender.com/docs |
+
+O ambiente atual roda o produto web da branch `main`: frontend estático no
+Vercel + API no Render + PostgreSQL. Para criar/atualizar as contas e os
+documentos de demonstração, rode no Render Shell do serviço da API:
+
+```bash
+python -m app.tarefas.popular_demo --nova-senha
+```
+
+Roteiro de apresentação e contingência: [`docs/plano-b-rapido.md`](docs/plano-b-rapido.md).
+
+## Demo local na rede (Plano A)
+
+Para apresentar sem depender da nuvem, o notebook sobe o backend e o client
+na **mesma origem** (o backend serve o client), com SQLite e pasta monitorada
+locais:
+
+```bash
+scripts/plan_a_local.sh
+```
+
+O script gera PDFs de exemplo, cria o admin (`admin@safemask.example.com`) e
+imprime a URL da rede local para a plateia abrir no navegador. Para começar
+do zero: `scripts/plan_a_local.sh --reset`.
+
+Passo a passo, hotspot, firewall e contingência:
+[`docs/plano-a-local.md`](docs/plano-a-local.md).
+
 ## Estrutura do projeto
 
 ```
@@ -70,6 +107,17 @@ python -m venv .venv
 
 Banco: SQLite por padrão (`DATABASE_URL` opcional para PostgreSQL).
 
+Fluxo local completo (backend + client Tauri + pasta monitorada):
+
+```bash
+scripts/dev_local.sh
+```
+
+O script usa `.dados/inbox`, sobe a API em `http://127.0.0.1:8000` e cria o
+admin `admin@safemask.example.com` com a senha de dev `SafeMask123!` (apenas
+em banco novo; troca obrigatória no primeiro acesso). Também é possível
+escolher outra pasta em **Configurações** dentro do app.
+
 IA local (opcional no dev): `pip install -r requirements-ia.txt` — sem elas o
 scanner roda em modo regex-only (veja `backend/scanner/scanner.py`).
 
@@ -77,8 +125,9 @@ scanner roda em modo regex-only (veja `backend/scanner/scanner.py`).
 
 | Área | Rotas |
 |---|---|
-| Auth | `POST /login`, sessão JWT, troca de senha |
+| Auth | `POST /auth/login`, sessão JWT, troca de senha |
 | Documentos | `POST /documentos/upload/lote`, `GET /documentos/{id}`, `GET /documentos/{id}/parcial` (versão por nível), `GET /documentos/{id}/original` (nível 3+) |
+| Configuração | `GET /configuracao`, `PUT /configuracao/pasta-base`, `POST /configuracao/escanear` |
 | Equipes | CRUD de equipes, membros, cargos, política de níveis |
 | Auditoria | `GET /auditoria`, export CSV |
 

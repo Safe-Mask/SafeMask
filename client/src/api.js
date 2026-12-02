@@ -7,6 +7,9 @@ const CHAVE_TOKEN = "servico_token";
 export function urlServico() {
     if (emModoDemo())
         return "demo://safemask";
+    const embutida = window.__SAFEMASK_ORIGIN__;
+    if (embutida)
+        return embutida.replace(/\/+$/, "");
     const valor = localStorage.getItem(CHAVE_URL);
     return valor ? valor.replace(/\/+$/, "") : null;
 }
@@ -88,6 +91,18 @@ export async function pedirArquivo(path) {
     if (!resp.ok)
         throw new ErroApi(resp.status, await corpo_do_erro(resp));
     return await resp.blob();
+}
+export async function obterConfiguracao() {
+    return pedirJson("/configuracao");
+}
+export async function salvarPastaBase(caminho) {
+    return pedirJson("/configuracao/pasta-base", {
+        metodo: "PUT",
+        corpo: { caminho },
+    });
+}
+export async function escanearPasta() {
+    return pedirJson("/configuracao/escanear", { metodo: "POST" });
 }
 export async function enviarLote(teamId, nivelSeguranca, arquivos) {
     if (emModoDemo())

@@ -1,0 +1,12 @@
+services:
+  # Plano B (básico): apenas o frontend em modo demonstração, sem backend.
+  # Acesse com ?demo=1 para cair direto no app com dados fictícios.
+  - type: web
+    name: safemask-demo
+    runtime: static
+    rootDir: client
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: NODE_VERSION
+        value: "20"

@@ -81,6 +81,10 @@ checkpoint-*/
 
 # Uploaded documents
 backend/uploads/
+.dados/
+
+# Configuracao local gerada pelo client (pasta base escolhida)
+backend/service.yaml
 
 # Transcripts de sessao de IA (contem credenciais e detalhes operacionais)
 27_*.md
@@ -93,3 +97,7 @@ client/node_modules/
 client/dist/
 client/src-tauri/target/
 client/src-tauri/gen/
+
+# Chave de cifra local e runtime do Plano A (nunca versionar)
+backend/chave_original.key
+backend/.plan_a/

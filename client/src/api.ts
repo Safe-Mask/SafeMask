@@ -4,6 +4,12 @@
 
 import { demoEnviarLote, demoFetch, emModoDemo } from "./demo";
 
+declare global {
+  interface Window {
+    __SAFEMASK_ORIGIN__?: string;
+  }
+}
+
 export interface Identidade {
   user_id: number;
   nome: string;
@@ -22,6 +28,8 @@ const CHAVE_TOKEN = "servico_token";
 
 export function urlServico(): string | null {
   if (emModoDemo()) return "demo://safemask";
+  const embutida = window.__SAFEMASK_ORIGIN__;
+  if (embutida) return embutida.replace(/\/+$/, "");
   const valor = localStorage.getItem(CHAVE_URL);
   return valor ? valor.replace(/\/+$/, "") : null;
 }
@@ -125,8 +133,27 @@ export interface Documento {
   tamanho_bytes: number;
   status_processamento: string;
   criado_em: string;
+  origem: string;
+  enviado_por_nome: string | null;
   team_id: number;
   equipe_nome: string;
+}
+
+export interface ConfiguracaoPasta {
+  pasta_base: string | null;
+  watch_ativo: boolean;
+  intervalo_watch: number;
+  equipe_padrao: string;
+  ultimo_ciclo_em: string | null;
+  documentos_ultimo_ciclo: number;
+  documentos_ingeridos: number;
+  ultima_falha: string | null;
+  motivo: string | null;
+}
+
+export interface RespostaConfiguracao extends ConfiguracaoPasta {
+  mensagem: string;
+  documentos_ingeridos_agora: number;
 }
 
 export interface ItemLote {
@@ -157,6 +184,21 @@ export interface MetricasAdmin {
     por_acao: Record<string, number>;
   };
   top_tipos: { tipo: string; quantidade: number }[];
+}
+
+export async function obterConfiguracao(): Promise<ConfiguracaoPasta> {
+  return pedirJson<ConfiguracaoPasta>("/configuracao");
+}
+
+export async function salvarPastaBase(caminho: string): Promise<RespostaConfiguracao> {
+  return pedirJson<RespostaConfiguracao>("/configuracao/pasta-base", {
+    metodo: "PUT",
+    corpo: { caminho },
+  });
+}
+
+export async function escanearPasta(): Promise<RespostaConfiguracao> {
+  return pedirJson<RespostaConfiguracao>("/configuracao/escanear", { metodo: "POST" });
 }
 
 export async function enviarLote(

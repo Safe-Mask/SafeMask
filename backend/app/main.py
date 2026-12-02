@@ -1,10 +1,13 @@
 import logging
+import os
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware import Middleware
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
 
-from app.core import fila, seed_instalacao, service_config
+from app.core import fila, seed_instalacao, service_config, watch_manager
 from app.core.config import CORS_ORIGIN_REGEX, CORS_ORIGINS, descrever
 from app.core.http_headers import HeadersSegurancaMiddleware
 from app.core.troca_senha import MiddlewareTrocaSenhaObrigatoria
@@ -16,11 +19,13 @@ from app.database import (
     garantir_indices,
     garantir_schema_auditoria,
     garantir_schema_documentos,
+    garantir_schema_documentos_origem,
     garantir_schema_equipes,
     garantir_schema_organizacoes,
+    recalcular_niveis_documentos,
 )
 from app.models.cargo import Cargo
-from app.routes import auditoria, auth, dashboard, documentos, equipes
+from app.routes import auditoria, auth, configuracao, dashboard, documentos, equipes
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +77,8 @@ def seed_cargos():
 Base.metadata.create_all(bind=engine)
 garantir_schema_equipes()
 garantir_schema_documentos()
+garantir_schema_documentos_origem()
+recalcular_niveis_documentos()
 corrigir_extensao_documentos()
 # Antes de garantir_indices(): os indices de tenant so podem ser criados
 # depois que as colunas organizacao_id existirem.
@@ -88,59 +95,76 @@ CONFIG = service_config.carregar()
 logger.info("Configuracao do servico: %s", CONFIG.descritor())
 
 # Instalacao nova: organiza unica + admin + equipe padrao (idempotente).
-seed_instalacao.semear(SessionLocal())
+# `SAFEMASK_ADMIN_SENHA` permite dev/teste com uma senha conhecida; sem ela,
+# o boot gera a senha provisoria aleatoria e imprime no log.
+seed_instalacao.semear(
+    SessionLocal(),
+    senha_inicial=os.environ.get("SAFEMASK_ADMIN_SENHA") or None,
+)
 
-_watch = None
-
-
-def ligar_watch() -> None:
-    """Sobe o watch da pasta base, quando configurado e com dono valido."""
-    global _watch
-    if not CONFIG.pasta_base:
-        logger.info("Pasta base nao configurada; watch desligado")
-        return
-
-    from app.core.ingestao_pasta import IngestorPasta, ServicoWatch, resolver_vinculo_ingestao
-    from app.routes.documentos import processar_upload_da_fila
-
-    db = SessionLocal()
-    try:
-        vinculo, motivo = resolver_vinculo_ingestao(db, CONFIG.equipe_padrao)
-    finally:
-        db.close()
-    if vinculo is None:
-        logger.warning("Watch desligado: %s", motivo)
-        return
-
-    def agendar_scan(doc_id: int) -> None:
-        fila.agendar(processar_upload_da_fila, doc_id)
-
-    _watch = ServicoWatch(
-        IngestorPasta(CONFIG.pasta_base.expanduser(), vinculo, agendar=agendar_scan),
-        SessionLocal,
-        CONFIG.intervalo_watch,
-    )
-    _watch.iniciar()
-
-
-ligar_watch()
+WATCH = watch_manager.obter_gerenciador(CONFIG)
+WATCH.iniciar()
 
 logger.info("Configuracao ativa: %s", descrever())
 
 app.include_router(auth.router)
+app.include_router(configuracao.router)
 app.include_router(dashboard.router)
 app.include_router(equipes.router)
 app.include_router(documentos.router)
 app.include_router(auditoria.router)
 
-@app.get("/")
-def home():
-    return{"status": "online", "mensagem": "Bem vindo a API"}
+DIRETORIO_CLIENT = (
+    Path(__file__).resolve().parents[2] / "client" / "dist"
+).resolve()
+ARQUIVO_INDEX = DIRETORIO_CLIENT / "index.html"
+
+
+@app.get("/health")
+def health():
+    return {"status": "online", "mensagem": "Bem vindo a API"}
+
+
+if ARQUIVO_INDEX.is_file():
+    def _index_do_client() -> HTMLResponse:
+        html = ARQUIVO_INDEX.read_text(encoding="utf-8")
+        # Quando o proprio backend serve o client, a API esta na mesma origem:
+        # o client ja entra configurado (sem tela de servidor e sem CORS).
+        html = html.replace(
+            "</head>",
+            "<script>window.__SAFEMASK_ORIGIN__=window.location.origin;</script>"
+            "</head>",
+            1,
+        )
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+    # Prefixos da API: um path nao casado aqui e 404 de verdade, nunca o
+    # index.html do client (senao um GET /auth/inexistente responderia 200).
+    PREFIXOS_API = {
+        "auth",
+        "configuracao",
+        "dashboard",
+        "equipes",
+        "documentos",
+        "auditoria",
+    }
+
+    @app.get("/{caminho:path}", include_in_schema=False)
+    def servir_client(caminho: str):
+        if caminho.split("/", 1)[0] in PREFIXOS_API:
+            raise HTTPException(status_code=404, detail="Not Found")
+        alvo = (DIRETORIO_CLIENT / caminho).resolve()
+        if caminho and alvo.is_file() and alvo.is_relative_to(DIRETORIO_CLIENT):
+            return FileResponse(alvo)
+        return _index_do_client()
+else:
+    @app.get("/")
+    def home():
+        return {"status": "online", "mensagem": "Bem vindo a API"}
 
 
 @app.on_event("shutdown")
 def desligar_servico():
     """Nenhuma tarefa de scan/watch fica pela metade na hora do desligamento."""
-    if _watch is not None:
-        _watch.parar()
+    WATCH.parar()
     fila.desligar()
