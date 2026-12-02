@@ -5,15 +5,14 @@ do ambiente e expoe valores com default seguro, para que o comportamento em
 producao dependa de variavel explicita e nao de edicao de codigo.
 """
 
-import logging
 import os
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
-load_dotenv()
+from app.core.logs_operacionais import emitir_operacional
 
-logger = logging.getLogger(__name__)
+load_dotenv()
 
 # Origens liberadas para CORS. `*` com allow_credentials e um erro: o
 # navegador ignora o header e o proprio FastAPI documenta como invalido.
@@ -38,7 +37,7 @@ def _int_env(chave: str, padrao: int) -> int:
     try:
         return int(os.getenv(chave, padrao))
     except (TypeError, ValueError):
-        logger.warning("%s invalida; usando %s", chave, padrao)
+        emitir_operacional("configuracao_inteira_invalida", "erro")
         return padrao
 
 
@@ -82,10 +81,7 @@ def _origens_cors() -> list[str]:
         # Nao quebra o boot: derrubar a aplicacao por falta de variavel de
         # ambiente seria pior que o risco. Mas deixa o risco visivel no log,
         # porque localhost em producao aceita XHR de qualquer app local.
-        logger.error(
-            "Nenhuma origem de frontend em producao; mantendo o padrao "
-            "completo (inclui localhost). Defina FRONTEND_ORIGINS."
-        )
+        emitir_operacional("configuracao_cors_invalida", "erro")
         return todas
     return reais
 
@@ -125,7 +121,7 @@ RESET_TOKEN_EXPIRE_MINUTES: int = _int_env("RESET_TOKEN_EXPIRE_MINUTES", 30)
 
 
 def descrever() -> dict:
-    """Resumo seguro para log no startup (nao expoe segredos)."""
+    """Resumo da configuracao; nao enviar os valores ao logger."""
     return {
         "cors_origins": CORS_ORIGINS,
         "frontend_url": FRONTEND_URL,

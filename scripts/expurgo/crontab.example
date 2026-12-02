@@ -1,0 +1,9 @@
+# Exemplo inativo: não instalar nem descomentar sem aprovação operacional.
+# A conta de serviço deve carregar o MESMO ambiente privado da API,
+# usar banco e armazenamento corretos e definir SAFEMASK_EXPURGO_OPERADOR_ID.
+# Revisar a simulação, backup, escopo, fuso e guardas do agendamento.
+# Exemplo de janela diária SOMENTE SIMULAÇÃO (não possui --executar).
+# 0 3 * * * cd /CAMINHO_APROVADO/backend && /CAMINHO_VENV/bin/python -m app.tarefas.expurgar_documentos --agendado --limite 100
+# Alternativa após aprovação; exige SAFEMASK_EXPURGO_AGENDADO=true, operador,
+# pasta de uploads absoluta, política válida e SAFEMASK_EXPURGO_DOCUMENTOS=true.
+# 0 3 * * * cd /CAMINHO_APROVADO/backend && /CAMINHO_VENV/bin/python -m app.tarefas.expurgar_documentos --agendado --limite 100 --executar

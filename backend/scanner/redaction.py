@@ -1,5 +1,7 @@
 from PIL import Image, ImageDraw, ImageFont
 
+from scanner.patterns import EMAIL_MASK
+
 CPF_MASK = "***.***.***-**"
 
 
@@ -43,3 +45,28 @@ def draw_structured_mask(
 
 def draw_cpf_mask(image: Image.Image, bounds: tuple[float, float, float, float]) -> None:
     draw_structured_mask(image, bounds, CPF_MASK)
+
+
+def draw_email_mask(image: Image.Image, bounds: tuple[float, float, float, float]) -> None:
+    """Cobre a regiao por inteiro; escreve somente **@** se houver espaco.
+
+    O marcador nunca ocupa pixels fora da caixa. Sem espaco legivel, deixa a
+    tarja preta, evitando qualquer tentativa de preservar o texto original.
+    """
+    left, top, right, bottom = (round(value) for value in bounds)
+    drawer = ImageDraw.Draw(image)
+    drawer.rectangle((left, top, right, bottom), fill="black")
+    largura, altura = right - left + 1, bottom - top + 1
+    if largura < 15 or altura < 7:
+        return
+    fonte = _fonte_que_cabe(drawer, EMAIL_MASK, largura - 2, altura - 2)
+    bb = drawer.textbbox((0, 0), EMAIL_MASK, font=fonte)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    if not (0 < tw <= largura - 2 and 0 < th <= altura - 2):
+        return
+    # Renderiza numa imagem separada para garantir o recorte exato.
+    recorte = Image.new("RGB", (largura, altura), "black")
+    d = ImageDraw.Draw(recorte)
+    d.text(((largura - tw) // 2 - bb[0], (altura - th) // 2 - bb[1]),
+           EMAIL_MASK, font=fonte, fill="white")
+    image.paste(recorte, (left, top))

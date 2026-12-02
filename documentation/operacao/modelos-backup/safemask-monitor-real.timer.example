@@ -1,0 +1,10 @@
+[Unit]
+Description=SafeMask - verificar cópias existentes
+
+[Timer]
+OnCalendar=*-*-* *:00:00 UTC
+Persistent=true
+Unit=safemask-monitor-real.service
+
+[Install]
+WantedBy=timers.target

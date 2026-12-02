@@ -157,13 +157,14 @@ def test_pdf_textual_por_cargo_sem_camada_sensivel(client, seed, monkeypatch):
     assert CPF.encode() not in censurado.content
     assert EMAIL.encode() not in censurado.content
     assert _fracao_escura(censurado.content, cpf) > _fracao_escura(PDF, cpf) + 0.15
-    assert _fracao_escura(censurado.content, email) > 0.9
+    # RF-019: o marcador branco **@** ocupa parte da tarja preta.
+    assert _fracao_escura(censurado.content, email) > max(0.75, original_email + 0.15)
 
     membro = client.get(f"/documentos/{doc_id}/parcial", headers=headers)
     assert membro.status_code == 200
     _sem_camada_de_texto(membro.content)
     assert _fracao_escura(membro.content, cpf) > 0.9
-    assert _fracao_escura(membro.content, email) > 0.9
+    assert _fracao_escura(membro.content, email) > max(0.75, original_email + 0.15)
     assert client.get(f"/documentos/{doc_id}/original", headers=headers).status_code == 403
 
     vinculo = db.query(UsuarioEquipe).filter_by(user_id=usuario.user_id, team_id=equipe.team_id).one()

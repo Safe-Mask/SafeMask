@@ -19,15 +19,13 @@ Regra adotada:
 Nunca levanta excecao: falhar o expurgo nao pode derrubar a API.
 """
 
-import logging
 import os
 import threading
 from datetime import datetime, timedelta
 
+from app.core.logs_operacionais import emitir_operacional
 from app.database import SessionLocal
 from app.models.log_auditoria import LogAuditoria
-
-logger = logging.getLogger(__name__)
 
 VARIAVEL_RETENCAO = "AUDITORIA_RETENCAO_DIAS"
 VARIAVEL_INTERVALO = "AUDITORIA_EXPURGO_INTERVALO_HORAS"
@@ -47,7 +45,7 @@ def _inteiro(variavel: str, padrao: int) -> int:
     try:
         return int(bruto)
     except ValueError:
-        logger.warning("%s=%r invalida; usando %d.", variavel, bruto, padrao)
+        emitir_operacional("configuracao_retencao_auditoria_invalida", "erro")
         return padrao
 
 
@@ -55,10 +53,7 @@ def retencao_dias() -> int:
     """Dias que um registro fica na trilha antes de ser apagado."""
     dias = _inteiro(VARIAVEL_RETENCAO, RETENCAO_PADRAO_DIAS)
     if dias < RETENCAO_MINIMA_DIAS:
-        logger.warning(
-            "%s=%d abaixo do minimo legal (Marco Civil, art. 15); usando %d dias.",
-            VARIAVEL_RETENCAO, dias, RETENCAO_MINIMA_DIAS,
-        )
+        emitir_operacional("retencao_auditoria_abaixo_minimo", "erro")
         return RETENCAO_MINIMA_DIAS
     return dias
 
@@ -84,17 +79,14 @@ def expurgar(db, agora: datetime | None = None) -> int:
         )
         db.commit()
     except Exception:
-        logger.exception("Falha no expurgo da trilha de auditoria.")
+        emitir_operacional("expurgar_auditoria", "erro")
         try:
             db.rollback()
         except Exception:
             pass
         return 0
     if apagados:
-        logger.info(
-            "Expurgo da auditoria: %d registro(s) anteriores a %s apagados (retencao de %d dias).",
-            apagados, limite.strftime("%Y-%m-%d"), retencao_dias(),
-        )
+        emitir_operacional("expurgar_auditoria")
     return apagados
 
 
@@ -122,7 +114,7 @@ def iniciar_agendamento() -> bool:
     global _thread
     intervalo = intervalo_horas()
     if intervalo == 0:
-        logger.info("Expurgo automatico da auditoria desligado (%s=0).", VARIAVEL_INTERVALO)
+        emitir_operacional("expurgo_auditoria_desligado")
         return False
     if _thread is not None and _thread.is_alive():
         return False

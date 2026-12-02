@@ -1,0 +1,17 @@
+[Unit]
+Description=SafeMask - verificar última restauração fictícia
+ConditionPathExists=/var/lib/safemask-backup-lab/habilitado
+OnFailure=safemask-backup-alerta@%n.service
+
+[Service]
+Type=oneshot
+User=safemask_backup_lab
+Group=safemask_backup_lab
+WorkingDirectory=/opt/safemask-lab
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ExecStart=/opt/safemask-lab/.venv/bin/python /opt/safemask-lab/scripts/rotina_backup_laboratorio.py monitorar --estado /var/lib/safemask-backup-lab --max-horas 26
+TimeoutStartSec=30s

@@ -1,0 +1,12 @@
+[Unit]
+Description=SafeMask - janela diária autorizada de backup
+
+[Timer]
+# Horário ilustrativo. Ajustar apenas após aprovação operacional.
+OnCalendar=*-*-* 03:00:00 UTC
+# Não iniciar fora da janela só porque o servidor reiniciou.
+Persistent=false
+Unit=safemask-backup-real.service
+
+[Install]
+WantedBy=timers.target

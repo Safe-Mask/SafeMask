@@ -1,0 +1,10 @@
+[Unit]
+Description=SafeMask - ensaio diário fictício
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 UTC
+Persistent=true
+Unit=safemask-backup-lab.service
+
+[Install]
+WantedBy=timers.target

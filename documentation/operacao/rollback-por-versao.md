@@ -1,9 +1,11 @@
 # Estratégia proposta de rollback por versão (#162)
 
 **Referência:** main `4f50bd1`, 01/12/2026.
-**Status:** estratégia documental; [ensaio local de versões compatíveis](../validacao/ensaio-rollback-restauracao.md)
-executado em SQLite. O ensaio operacional em PostgreSQL/Compose continua
-pendente (#160, #121).
+**Status:** estratégia documentada, com ensaios de versões compatíveis em
+[SQLite](../validacao/ensaio-rollback-restauracao.md) e
+[PostgreSQL 16.2](../validacao/ensaio-postgresql-rollback-restauracao.md).
+A automação de deploy do frontend proposta nesta rodada aguarda aprovação
+do CI e a conferência do SHA; validar a execução no GitHub após publicação.
 Aprovação do responsável de deploy é obrigatória antes de publicar ou reverter.
 
 ## Princípios
@@ -18,9 +20,14 @@ Aprovação do responsável de deploy é obrigatória antes de publicar ou rever
   um checkout antigo pode não entender o schema novo.
 - Não usar `git reset --hard`, force-push, `docker compose down -v`, remover
   volumes ou tentar desfazer DDL manualmente em produção.
-- O workflow `.github/workflows/vercel-merge.yml` é acionado por push para
-  `main` (incluindo Markdown). Render/Vercel são legados; não presumir que um
-  commit sozinho reverte todas as instâncias.
+- O workflow `.github/workflows/vercel-merge.yml` aguarda o resultado
+  bem-sucedido do CI de um push da própria `main`, usa o SHA testado e
+  confere se ainda é a revisão atual antes de publicar no Vercel. Não
+  publica por CI de PR ou fork. A guarda do SHA é feita antes da etapa
+  Vercel, não é uma garantia atômica caso haja novo push durante o build.
+  Confirmar se o projeto Vercel não tem outra integração Git que contorne
+  este workflow. Esse controle não interfere no deploy de Render; não
+  presumir que um commit sozinho reverte todas as instâncias.
 
 ## Preparação de uma release
 
@@ -54,7 +61,10 @@ uma cópia do estado atual em laboratório. Só depois substitua a versão da AP
 e telas no servidor autorizado, preservando volumes e configuração. No GitHub,
 caso a equipe queira desfazer commits, prefira um PR de reversão explícito
 (`git revert <sha>`, testado, sem reescrever histórico). Não executar
-automaticamente contra a main. Alinhar o pipeline legado se estiver habilitado.
+automaticamente contra a main. Mesmo com schema compatível, retornar à
+release anterior pode reintroduzir vulnerabilidades já corrigidas. Não
+retornar a uma release vulnerável sem mitigação ou isolamento; suspenda
+entregas inseguras até homologação. Alinhar o pipeline legado se estiver habilitado.
 
 **Caso B — schema/dados incompatíveis ou arquivos danificados.**
 Não inicialize a versão velha sobre a base nova sem comprovação de
@@ -74,7 +84,7 @@ sem copiar gravações cegamente. Exige aprovação específica sobre a perda.
 | Membro pede original e documento de outra equipe | recusa adequada; sem vazamento |
 | Upload textual e digitalizado | conclusão ou falha explícita; versão válida |
 | Abrir documentos existentes e filtro de auditoria | dados preservados |
-| Reiniciar API | banco, arquivos e segredo persistidos; fila pendente ainda merece #282 |
+| Reiniciar API | banco, arquivos, segredo e fila persistidos; recuperação validada em #282 |
 
 Exercício proposto: levantar candidata e última release em projetos Compose
 distintos e portas diferentes; usar dados fictícios, backup anterior e tabela
@@ -91,3 +101,8 @@ O [ensaio posterior com PostgreSQL 16.2](../validacao/ensaio-postgresql-rollback
 registra a troca entre duas revisões funcionalmente diferentes e o retorno
 com os smoke tests da API aprovados (#160, Caso A). O exercício operacional
 com Compose e servidor permanece pendente; o runbook não garante disponibilidade.
+
+A [validação complementar de 02/12/2026](../validacao/ensaio-deploy-contingencia-2026-12-02.md)
+exercitou a guarda com Git local e a troca entre `ff83ca1` e a candidata
+com PostgreSQL 16.2 fictício. O gate real e as configurações externas
+continuam dependentes de publicação/homologação.

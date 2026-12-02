@@ -10,13 +10,13 @@ espalhada por `documentos.py` e `equipes.py` e ja tinha divergido:
 - `create_team` aceitava qualquer autenticado.
 """
 
-import logging
 import os
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core import tenancy
+from app.core.logs_operacionais import emitir_operacional
 from app.models.cargo import Cargo
 from app.models.equipe import Equipe
 from app.models.usuario import Usuario
@@ -33,8 +33,6 @@ NIVEL_LIDER = 3
 NIVEL_MIN_DESCENSURA = NIVEL_LIDER
 VARIAVEL_NIVEL_MIN_DESCENSURA = "SAFEMASK_NIVEL_MIN_DESCENSURA"
 
-logger = logging.getLogger(__name__)
-
 
 def nivel_min_descensura() -> int:
     """Nivel minimo do cargo para o original, lido a cada requisicao.
@@ -50,10 +48,7 @@ def nivel_min_descensura() -> int:
     except ValueError:
         nivel = 0
     if not NIVEL_MEMBRO <= nivel <= NIVEL_LIDER:
-        logger.warning(
-            "%s=%r invalido (aceito: %d a %d); usando %d.",
-            VARIAVEL_NIVEL_MIN_DESCENSURA, valor, NIVEL_MEMBRO, NIVEL_LIDER, NIVEL_MIN_DESCENSURA,
-        )
+        emitir_operacional("configuracao_descensura_invalida", "erro")
         return NIVEL_MIN_DESCENSURA
     return nivel
 

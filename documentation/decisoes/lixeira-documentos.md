@@ -2,8 +2,9 @@
 
 ## Escopo
 
-Exclusão lógica e restauração autorizada, sem expurgo, agendamento ou
-mudança da política de entrega de arquivos ativos. A ausência da variável
+Exclusão lógica e restauração autorizada, sem mudança da política de
+entrega de arquivos ativos. O expurgo tem fluxo operacional separado
+e permanece desabilitado até autorização explícita. A ausência da variável
 `SAFEMASK_RETENCAO_DOCUMENTOS_DIAS` mantém a exclusão definitiva anterior.
 Um valor explicitamente vazio, zero, negativo ou inválido recusa a exclusão
 (503) em vez de apagar definitivamente. Para habilitar, o responsável define
@@ -64,11 +65,12 @@ por este fluxo. Se exigir recuperação, usar backup confiável, revisar
 permissões e encaminhar para procedimento aprovado.
 
 **Depois do prazo o registro continua na lixeira, sem restauração pela
-interface. Não há remoção automática, física ou programada nesta entrega.**
-A política/expurgo definitivo (#145 e demais issues correlatas), retenção
-de backups, suspensão de descarte e tratamento de órfãos exigem revisão
-separada. Não ativar política sem aprovar esse procedimento e capacidade
-de armazenamento; não prometer eliminação total de dados.
+interface, até um expurgo expressamente autorizado.** O procedimento
+[de expurgo (#145)](../operacao/expurgo-documentos.md) é somente simulação
+por padrão, com exemplo de agendamento inativo. Retenção de backups,
+suspensão de descarte e arquivos inconsistentes exigem revisão separada.
+Não ativar política sem aprovar procedimento e capacidade de armazenamento;
+não prometer eliminação total de dados.
 
 Testes feitos exclusivamente com PDFs e banco fictícios. Nenhum arquivo
 real foi removido, nenhuma política foi ativada.

@@ -1,0 +1,21 @@
+# Exemplo inativo. Ajustar caminhos/usuário e ambiente privado antes de instalar.
+[Unit]
+Description=SafeMask - simulação de expurgo de documentos
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=safemask
+Group=safemask
+WorkingDirectory=/opt/safemask/backend
+EnvironmentFile=/etc/safemask/expurgo-documentos.env
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/dados/safemask/uploads
+# Não colocar --executar aqui por padrão. O modo destrutivo exige aprovação.
+ExecStart=/opt/safemask/.venv/bin/python -m app.tarefas.expurgar_documentos --agendado --limite 100
+TimeoutStartSec=30min

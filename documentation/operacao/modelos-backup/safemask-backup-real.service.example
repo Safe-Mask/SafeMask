@@ -1,0 +1,21 @@
+[Unit]
+Description=SafeMask - backup em janela de manutenção aprovada
+ConditionPathExists=/etc/safemask/backup-producao.habilitado
+OnFailure=safemask-backup-alerta@%n.service
+
+[Service]
+Type=oneshot
+User=safemask_backup
+Group=safemask_backup
+WorkingDirectory=/opt/safemask
+EnvironmentFile=/etc/safemask/backup.env
+UMask=0077
+NoNewPrivileges=true
+# O adaptador do site deve manter a exclusividade dos escritores até o fim.
+# Sem esse executável aprovado e instalado, não há backup automático.
+ExecStart=/usr/local/sbin/safemask-janela-backup -- /opt/safemask/.venv/bin/python /opt/safemask/scripts/backup_coordenado.py criar --uploads /srv/safemask/uploads --destino /srv/safemask/backups
+# Fallback exclusivo da tentativa atual; nunca desfazer outra janela.
+ExecStopPost=/usr/local/sbin/safemask-retomada-backup
+TimeoutStartSec=3h
+TimeoutStopSec=10min
+KillMode=control-group

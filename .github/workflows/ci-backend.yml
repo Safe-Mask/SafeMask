@@ -146,3 +146,41 @@ jobs:
       - name: Derrubar
         if: always()
         run: docker compose down -v
+
+  operacao_postgresql:
+    # Ensaios destrutivos somente em clusters temporários, nunca no DB
+    # de serviço do outro job, nem em contas/volumes reais.
+    name: operacao PostgreSQL (laboratorio)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SAFEMASK_TESTE_BACKUP_POSTGRESQL: '1'
+      SAFEMASK_TESTE_EXPURGO_POSTGRESQL: '1'
+      SAFEMASK_TESTE_FAILOVER_POSTGRESQL: '1'
+      SAFEMASK_PG_BIN: /usr/lib/postgresql/16/bin
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Instalar binários e dependências do laboratório
+        run: |
+          if [ ! -x "$SAFEMASK_PG_BIN/initdb" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-16
+          fi
+          python -m pip install -r requirements-dev.txt
+      - name: Ensaiar backup, expurgo e continuidade
+        run: |
+          python -m pytest -q \
+            tests/test_backup_coordenado.py \
+            tests/test_rotina_backup_laboratorio.py \
+            tests/test_expurgo_postgresql.py \
+            tests/test_failover_postgresql.py

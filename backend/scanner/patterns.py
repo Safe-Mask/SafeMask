@@ -115,6 +115,14 @@ def mask_phone(phone: str) -> str | None:
     )
 
 
+# RF-019 (SRS): nao exibir dominio, identificador ou comprimento reais.
+EMAIL_MASK = "**@**"
+
+
+def mask_email(email: str) -> str | None:
+    return EMAIL_MASK if EMAIL_PATTERN.fullmatch(email) else None
+
+
 def mask_cpf(cpf: str) -> str | None:
     if not CPF_PATTERN.fullmatch(cpf):
         return None

@@ -8,7 +8,6 @@ Nos testes, um fixture instala um agendador sincrono: `agendar` roda a task
 antes de responder a requisicao, e o resultado aparece no banco sem espera.
 """
 
-import logging
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -16,14 +15,14 @@ from contextlib import contextmanager
 
 from sqlalchemy import text
 
-logger = logging.getLogger(__name__)
+from app.core.logs_operacionais import emitir_operacional
 
 
 def _int_env(chave: str, padrao: int) -> int:
     try:
         return int(os.getenv(chave, str(padrao)))
     except (TypeError, ValueError):
-        logger.warning("%s invalida; usando %s", chave, padrao)
+        emitir_operacional("configuracao_fila_invalida", "erro")
         return padrao
 
 
@@ -58,7 +57,7 @@ def agendar(funcao, *args) -> None:
         if agendador is not None:
             agendador(funcao, *args)
     except Exception:
-        logger.exception("Falha ao agendar tarefa da fila: %r", funcao)
+        emitir_operacional("agendar_processamento", "erro")
 
 
 def esperar_termino(timeout: float = 60.0) -> None:
@@ -116,7 +115,7 @@ def travar_documento(db, doc_id: int):
                         conn.commit()
                     except Exception:
                         conn.invalidate()
-                        logger.exception("Falha ao liberar lock do doc %s", doc_id)
+                        emitir_operacional("liberar_trava_documento", "erro", doc_id=doc_id)
         return
 
     with _trava:

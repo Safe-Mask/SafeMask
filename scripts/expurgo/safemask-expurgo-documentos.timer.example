@@ -1,0 +1,11 @@
+# Exemplo inativo: não instalar/habilitar sem revisão da janela e do fuso.
+[Unit]
+Description=SafeMask - janela diária de simulação de expurgo
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 UTC
+Persistent=false
+Unit=safemask-expurgo-documentos.service
+
+[Install]
+WantedBy=timers.target

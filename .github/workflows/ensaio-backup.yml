@@ -1,0 +1,54 @@
+name: Ensaio de backup PostgreSQL (somente dados fictícios)
+
+on:
+  workflow_dispatch:
+  schedule:
+    # UTC. A execução periódica requer a variável SAFEMASK_BACKUP_CI_ENABLED=true.
+    - cron: '0 6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ensaio-backup-postgresql
+  cancel-in-progress: false
+
+jobs:
+  ensaio:
+    # Sem variável configurada, o agendamento não inicia o job.
+    if: github.event_name == 'workflow_dispatch' || vars.SAFEMASK_BACKUP_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Instalar dependências do laboratório
+        run: |
+          if [ ! -x /usr/lib/postgresql/16/bin/initdb ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-16
+          fi
+          python -m pip install -r backend/requirements-dev.txt
+
+      - name: Criar cluster local, copiar e restaurar
+        run: |
+          python scripts/ensaio_backup_postgresql.py --pg-bin /usr/lib/postgresql/16/bin
+
+      - name: Resumo de sucesso
+        if: success()
+        run: |
+          echo 'Ensaio com dados fictícios: backup, restauração e integridade aprovados.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Alerta local de falha
+        if: failure()
+        run: |
+          echo '::error::Ensaio de backup/restauração fictício falhou. Verifique a execução; não use dados reais.'
+          echo 'Falha no ensaio fictício. Não houve backup de produção.' >> "$GITHUB_STEP_SUMMARY"

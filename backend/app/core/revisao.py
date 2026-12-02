@@ -16,6 +16,8 @@ import json
 
 from fastapi import HTTPException, status
 
+from scanner.patterns import EMAIL_MASK
+
 MAX_TRECHOS = 20
 TAMANHO_MIN_TRECHO = 3
 TAMANHO_MAX_TRECHO = 120
@@ -24,13 +26,20 @@ MAX_IGNORADOS = 500
 _MASCARA = "•"
 
 
-def mascarar(valor: str, tipo: str | None = None) -> str:
+def mascarar(valor: str, tipo: str | None = None, *, sobreposto: bool = False) -> str:
     """Esconde o dado e mantem so a forma e o final.
 
     Letras e digitos viram `•`, menos os 2 ultimos (os 4 ultimos no cartao,
     como nos comprovantes). Pontuacao, espacos e `@` ficam, para a pessoa
     reconhecer o formato. Valor com ate 4 caracteres uteis e escondido inteiro.
     """
+    # RF-019: nenhuma parte real do e-mail deve aparecer sequer na revisao.
+    if tipo == "EMAIL":
+        return EMAIL_MASK
+    # Outro achado que compartilha caracteres nao pode reexpor fragmentos
+    # do dado protegido (nem revelar seu comprimento/pontuacao).
+    if sobreposto:
+        return _MASCARA * 4
     valor = valor or ""
     uteis = [i for i, c in enumerate(valor) if c.isalnum()]
     manter = 0 if len(uteis) <= 4 else (4 if tipo == "CARTAO" else 2)

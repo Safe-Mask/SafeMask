@@ -10,6 +10,8 @@ o dado, e o pior: cobria outra coisa.
 Este modulo guarda a distincao e a conversao.
 """
 
+import math
+
 # Espaco das coordenadas salvas. `pdf` = pontos do PDF (72/pt), `pixel` =
 # pixels da imagem renderizada em RESOLUCAO_RENDERIZACAO dpi.
 ESPACO_PDF = "pdf"
@@ -49,14 +51,23 @@ def para_pixels(coordenadas, espaco: str) -> list:
 
 
 def _quatro(coordenadas) -> tuple:
-    valores = list(coordenadas)
+    try:
+        valores = list(coordenadas)
+    except TypeError as exc:
+        raise ValueError("Coordenada invalida.") from exc
     if len(valores) != 4:
         raise ValueError(
             f"Coordenada deve ter 4 valores (x0, y0, x1, y1); veio {len(valores)}."
         )
     if any(v is None for v in valores):
         raise ValueError("Coordenada com valor nulo.")
-    return tuple(float(v) for v in valores)
+    try:
+        numeros = tuple(float(v) for v in valores)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("Coordenada invalida.") from exc
+    if not all(math.isfinite(v) for v in numeros):
+        raise ValueError("Coordenada nao finita.")
+    return numeros
 
 
 def normalizar(coordenadas, espaco: str, largura: float, altura: float) -> list | None:
@@ -74,6 +85,9 @@ def normalizar(coordenadas, espaco: str, largura: float, altura: float) -> list 
     try:
         x0, y0, x1, y1 = para_pontos(coordenadas, espaco)
     except ValueError:
+        return None
+
+    if not all(math.isfinite(v) and v > 0 for v in (largura, altura)):
         return None
 
     if x1 < x0:

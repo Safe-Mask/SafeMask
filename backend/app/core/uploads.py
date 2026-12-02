@@ -1,7 +1,6 @@
 """Validacao de arquivos enviados pelo usuario."""
 
 import io
-import logging
 from pathlib import Path
 
 import pdfplumber
@@ -12,11 +11,10 @@ from app.core.config import (
     MAX_UPLOAD_BYTES,
     PDF_MAGIC,
 )
+from app.core.logs_operacionais import emitir_operacional
 
 # Quantos bytes sao lidos para checar a assinatura do arquivo.
 AMOSTRA_ASSINATURA = 8
-
-logger = logging.getLogger(__name__)
 
 
 def validar_nome_arquivo(nome: str | None) -> Path:
@@ -90,7 +88,7 @@ def validar_estrutura_pdf(conteudo: bytes) -> None:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="O PDF esta protegido por senha. Remova a senha e envie de novo.",
             ) from erro
-        logger.info("PDF recusado como corrompido: %s", erro)
+        emitir_operacional("validar_pdf", "negado")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="O PDF esta corrompido ou incompleto e nao pode ser aberto.",

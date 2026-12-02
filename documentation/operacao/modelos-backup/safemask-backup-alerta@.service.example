@@ -1,0 +1,11 @@
+[Unit]
+Description=SafeMask - alerta local de falha (%i)
+
+[Service]
+Type=oneshot
+DynamicUser=true
+NoNewPrivileges=true
+PrivateTmp=true
+# Não inclui saídas do dump, documentos, manifestos, senhas ou destinos.
+ExecStart=/usr/bin/logger --priority daemon.err --tag safemask-backup "Falha na rotina %i; consulte o journal da unidade."
+TimeoutStartSec=30s

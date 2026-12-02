@@ -1,4 +1,3 @@
-import logging
 import os
 import time
 
@@ -7,7 +6,7 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
-logger = logging.getLogger("safemask.slow_query")
+from app.core.logs_operacionais import emitir_operacional
 
 load_dotenv()
 
@@ -41,7 +40,7 @@ if _SLOW_QUERY_MS > 0:
     def _after(conn, cursor, statement, parameters, context, executemany):
         elapsed_ms = (time.monotonic() - conn.info["_qstart"].pop()) * 1000
         if elapsed_ms >= _SLOW_QUERY_MS:
-            logger.warning("SLOW QUERY %.0fms | %s", elapsed_ms, statement[:300])
+            emitir_operacional("consulta_lenta", duracao_ms=round(elapsed_ms))
 
 Base = declarative_base()
 
@@ -358,11 +357,7 @@ def _preencher_organizacoes_pendentes():
             )
         )
         db.commit()
-        logger.info(
-            "Organizacao legada '%s' criada; %s registros vinculados.",
-            ORGANIZACAO_LEGADA_NOME,
-            atualizadas,
-        )
+        emitir_operacional("vincular_organizacao_legada")
     except Exception:
         db.rollback()
         raise

@@ -1,0 +1,21 @@
+[Unit]
+Description=SafeMask - ensaio descartável de backup e restauração
+ConditionPathExists=/var/lib/safemask-backup-lab/habilitado
+OnFailure=safemask-backup-alerta@%n.service
+
+[Service]
+Type=oneshot
+User=safemask_backup_lab
+Group=safemask_backup_lab
+WorkingDirectory=/opt/safemask-lab
+StateDirectory=safemask-backup-lab
+StateDirectoryMode=0700
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/safemask-backup-lab
+ExecStart=/opt/safemask-lab/.venv/bin/python /opt/safemask-lab/scripts/rotina_backup_laboratorio.py executar --estado /var/lib/safemask-backup-lab --pg-bin /usr/lib/postgresql/16/bin
+TimeoutStartSec=15min
+KillMode=control-group

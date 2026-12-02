@@ -1,12 +1,10 @@
-import logging
 import os
 
 import sib_api_v3_sdk
 from sib_api_v3_sdk.rest import ApiException
 
 from app.core.config import FRONTEND_URL
-
-logger = logging.getLogger(__name__)
+from app.core.logs_operacionais import emitir_operacional
 
 
 def enviar_email_recuperacao(destinatario: str, nome: str, token: str) -> None:
@@ -60,7 +58,7 @@ def enviar_email_recuperacao(destinatario: str, nome: str, token: str) -> None:
 
     try:
         api_instance.send_transac_email(email)
-        logger.info("Email de recuperação enviado para %s", destinatario)
+        emitir_operacional("enviar_email_recuperacao")
     except ApiException:
-        logger.exception("Falha ao enviar email via Brevo para %s", destinatario)
+        emitir_operacional("enviar_email_recuperacao", "erro")
         raise

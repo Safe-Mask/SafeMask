@@ -72,12 +72,17 @@ Checklist para a equipe executar e registrar, em ambiente descartável:
 | --- | --- |
 | Telas e API local | páginas carregam, API responde e login fictício funciona |
 | Documento demo e upload novo | versão tarjada gerada, revisão permite ajustar detecções |
+| Upload em lote | PDFs fictícios com status individual; arquivo inválido recusado sem interromper os demais (#283) |
+| Reinício em laboratório | lote pendente retoma o mesmo registro (#282); nunca forçar interrupção em produção |
+| Dashboard | filtrar por equipe/período e exportar CSV/PDF |
 | PDF digitalizado fictício | OCR encontra padrões; sem OCR, falha clara e sem entrega insegura |
 | Membro, supervisor, líder | permissões respeitam a equipe e o nível do documento |
 | Auditoria | registra ações e recusas da equipe |
 | Conteúdo tarjado | comparar visualmente; testar extração de texto e ausência de dados que deveriam ser ocultos (#284) |
 | Gemini | não demonstrar como implementado; validação específica futura (#86, #284) |
 
+A [entrega de 02/12/2026](validacao/entrega-2026-12-02.md) registra a validação
+local e a revisão publicada do modo empresarial, fila e relatórios.
 Anote data, commit, ambiente, resultado e evidência sem tokens/segredos.
 Em caso de falha, interrompa a apresentação da funcionalidade e registre a
 pendência; não apresente como concluída. Veja a

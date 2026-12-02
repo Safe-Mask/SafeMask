@@ -16,7 +16,7 @@ Quem pode ver cada versão de um documento, pelo cargo na **equipe dona** do doc
 
 - **Fora da equipe é sempre 404, nunca 403.** Responder "proibido" confirmaria que o documento existe. A tentativa de quem é da mesma organização fica na trilha de auditoria como `negado`; a de outra organização não deixa rastro no histórico da organização dona.
 - **Todo membro vê os documentos da equipe**, e não só os que ele mesmo enviou.
-- **Parcial:** cobre só os dados cujo nível exigido é maior que o nível do cargo. Cada nível tem a sua versão em cache (`<hash>_parcial_nivel<N>_...`). Sem nada a cobrir, a rota entrega a versão com tarja, nunca o original.
+- **Parcial:** cobre só os dados cujo nível exigido é maior que o nível do cargo. A derivação usa as caixas atuais em uma pasta temporária exclusiva da requisição, sem reutilizar arquivos de cache legado. Se alguma caixa não puder ser aplicada, a rota responde 409 e registra a negativa; não entrega automaticamente outra versão. Sem nada a cobrir, a rota entrega a versão com tarja, nunca o original. A versão integralmente censurada legada permanece acessível pela rota própria, sem nova exigência global de hash.
 - **Nível mínimo para o original:** vem de `SAFEMASK_NIVEL_MIN_DESCENSURA`, com padrão 3 (líder). Aceita de 1 a 3; um valor ausente ou inválido volta ao padrão, com aviso no log. O mesmo nível decide quem recebe o original pela rota parcial e o campo `pode_descensurar` dos detalhes.
 - **A tela não decide permissão:** a Descensura usa `pode_descensurar`, devolvido pela API, para escolher entre "Baixar versão original" e "Baixar descensura parcial".
 

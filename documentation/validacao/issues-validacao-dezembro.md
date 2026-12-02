@@ -82,3 +82,11 @@ A rodada seguinte acrescentou [evidências de RBAC e equipes](rbac-perfis-e-equi
 [planos e medição local de índices](indices-e-consultas.md) e
 [ensaio de rollback/restauro de versões compatíveis](ensaio-rollback-restauracao.md).
 As conclusões de cada relatório são limitadas aos laboratórios executados.
+
+## Complemento de segurança (02/12/2026)
+
+A rodada posterior, baseada em `ff83ca1`, corrige parte das falhas de
+mapeamento e da reutilização de versões parciais não verificadas, além de
+implementar o RF-019 (#128). Consulte a
+[validação local e limitações](tarjas-e-email-rf019.md). O aceite integral
+da issue #284 continua pendente e não deve ser inferido desta evidência.

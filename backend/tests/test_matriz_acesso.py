@@ -6,7 +6,7 @@ documentation/decisoes/matriz-de-acesso.md; este arquivo cobre cada celula.
 
 - censurado (versao com tarja): todo membro da equipe;
 - parcial: todo membro; cobre so os dados acima do nivel do cargo (cada nivel
-  tem a sua versao em cache); quem tem o nivel minimo recebe o original;
+  tem a sua versao derivada); quem tem o nivel minimo recebe o original;
 - original: so a partir de SAFEMASK_NIVEL_MIN_DESCENSURA (padrao 3, lider);
 - fora da equipe, na mesma organizacao ou em outra: 404 em tudo, nunca 403.
 Correcao trazida do PI-III (CAMPUSCEUB/SafeMask#87).
@@ -117,14 +117,14 @@ def test_parcial_cobre_so_o_que_esta_acima_do_nivel_do_cargo(cenario, quem, cobe
     assert caixas == cobertos
 
 
-def test_cada_nivel_tem_a_sua_parcial_em_cache(cenario):
+def test_cada_nivel_tem_sua_derivacao_sem_cache_persistente(cenario):
     _get(cenario, "membro", "/documentos/{id}/parcial")
     _get(cenario, "supervisor", "/documentos/{id}/parcial")
     _get(cenario, "membro", "/documentos/{id}/parcial")
 
     cache = sorted(p.name for p in (cenario["tmp"] / "censurados").glob("hmatriz_parcial_*"))
-    assert [n.split("_")[2] for n in cache] == ["nivel1", "nivel2"]
-    assert cenario["scanner"].chamadas_parcial == 2
+    assert cache == []
+    assert cenario["scanner"].chamadas_parcial == 3
 
 
 def test_lider_recebe_o_original_pela_rota_parcial(cenario):

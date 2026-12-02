@@ -23,6 +23,7 @@ from scanner.scanner import (
     ENTIDADES_DESCARTADAS,
     MAPA_ENTIDADES_NER,
     DocumentScanner,
+    NenhumaMascaraAplicavel,
     _desempacotar_caixa,
     entidades_saidas_do_modelo,
     entidades_sem_mapa,
@@ -247,17 +248,13 @@ def test_salvar_dado_conta_cada_caixa_persistida(db_session):
     assert len(coordenadas) == 2
 
 
-def test_salvar_dado_nao_conta_caixa_degenerada(db_session):
-    """Caixa sem cobertura nao vai para o banco e nao conta como salva."""
+def test_salvar_dado_recusa_caixa_degenerada(db_session):
+    """Achado com caixa sem cobertura deve impedir a entrega do PDF."""
     scanner = _scanner_sem_modelo()
     pagina = _PaginaStub([{"x0": 10, "top": 20, "x1": 10, "bottom": 60}])
 
-    salvos, coordenadas = scanner._salvar_dado(
-        db_session, 1, pagina, 0, "123.456.789-00", "CPF", 3
-    )
-
-    assert salvos == 0
-    assert coordenadas == []
+    with pytest.raises(NenhumaMascaraAplicavel):
+        scanner._salvar_dado(db_session, 1, pagina, 0, "123.456.789-00", "CPF", 3)
 
 
 def test_salvar_dado_conta_caixas_do_ocr(db_session):

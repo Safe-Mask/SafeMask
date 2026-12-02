@@ -1,7 +1,6 @@
 """Lixeira opt-in: continuidade dos arquivos, não prova de proveniência."""
 import hashlib
 import hmac
-import logging
 import os
 import re
 import stat
@@ -16,6 +15,7 @@ from sqlalchemy import func, inspect, text
 
 from app.core import armazenamento
 from app.core.audit import registrar
+from app.core.logs_operacionais import emitir_operacional
 from app.models.cargo import Cargo
 from app.models.documentos import Documento
 from app.models.equipe import Equipe
@@ -23,8 +23,6 @@ from app.models.usuario_equipe import UsuarioEquipe
 
 VARIAVEL_DIAS = "SAFEMASK_RETENCAO_DOCUMENTOS_DIAS"
 PROCESSANDO = ("AGUARDANDO", "PROCESSANDO")
-logger = logging.getLogger(__name__)
-
 
 class ConfiguracaoInvalida(ValueError):
     pass
@@ -77,7 +75,7 @@ def travar_armazenamento(db, *, exclusivo=False):
                         conn.commit()
                     except Exception:
                         conn.invalidate()
-                        logger.error("Falha ao liberar trava de armazenamento.")
+                        emitir_operacional("liberar_trava_armazenamento", "erro")
         return
     # SQLite: somente processo único, conforme fila e migrações.
     with _mutex:
@@ -184,7 +182,7 @@ def apagar_sem_referencias(db, digest, originais, censurados):
     except OSError:
         falhas += 1
     if falhas:
-        logger.error("Remoção incompleta: revisar o armazenamento.")
+        emitir_operacional("remover_arquivo_retencao", "erro")
     return apagados, falhas
 
 

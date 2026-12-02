@@ -1,5 +1,4 @@
 import hashlib
-import logging
 import os
 import tempfile
 from datetime import date, datetime, time, timedelta
@@ -21,6 +20,7 @@ from fastapi import (
     status,
 )
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
 from app.core import (
     armazenamento,
@@ -54,6 +54,7 @@ from app.core.autorizacao import (
 from app.core.current_user import get_current_user
 from app.core.datas import iso_utc
 from app.core.file_responses import CSP_ARQUIVO, responder_arquivo
+from app.core.logs_operacionais import emitir_operacional
 from app.core.uploads import ler_e_validar_upload
 from app.database import get_db
 from app.models.dado_sensivel import DadoSensivel
@@ -66,8 +67,6 @@ from scanner.coordenadas import ESPACO_PDF
 from scanner.scanner import DocumentScanner, NenhumaMascaraAplicavel, OcrIndisponivel
 
 router = APIRouter(prefix="/documentos", tags=["Documentos"])
-logger = logging.getLogger(__name__)
-
 # Excluir documento e acao de lider (nivel 3): e definitiva e alcanca o
 # original. Supervisor e membro recebem 403.
 NIVEL_MIN_EXCLUSAO = 3
@@ -223,8 +222,7 @@ async def upload_documento(
 
     except Exception as e:
         db.rollback()
-        logger = __import__('logging').getLogger(__name__)
-        logger.error(f"Erro ao processar documento: {e}")
+        emitir_operacional("processar_documento", "erro")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Erro ao processar documento."
@@ -253,7 +251,7 @@ async def analisar_documento(
         except OcrIndisponivel as e:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
         except Exception as e:
-            logger.error("Erro ao analisar documento: %s", e)
+            emitir_operacional("analisar_documento", "erro")
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Erro ao analisar o documento.",
@@ -265,7 +263,7 @@ async def analisar_documento(
                 "tipo": a["tipo"],
                 "rotulo": politica_niveis.ROTULOS.get(a["tipo"], a["tipo"]),
                 "pagina": a["pagina"],
-                "valor_mascarado": revisao.mascarar(a["valor"], a["tipo"]),
+                "valor_mascarado": revisao.mascarar(a["valor"], a["tipo"], sobreposto=a.get("sobreposto", False)),
                 "ocorrencias": a["ocorrencias"],
             }
             for a in achados
@@ -790,10 +788,8 @@ def obter_comprovante(
 def chave_dos_itens(itens_para_cobrir: dict) -> str:
     """Assinatura do conjunto de caixas a cobrir.
 
-    O cache de versao tem que mudar quando o que se cobre muda (mesmo nivel
-    mesmo doc): se a politica ajusta itens, entregar o PDF antigo seria
-    servir cache desatualizado. A chave deriva do conteudo das caixas, e nao
-    do nivel sozinho.
+    Assinatura usada no antigo cache de versao, mantida para identificar
+    artefatos legados. A rota nao confia mais na existencia desse arquivo.
     """
     import json
 
@@ -888,7 +884,7 @@ def obter_documento_parcial(
     itens_para_cobrir: dict = {}
     for item in itens:
         itens_para_cobrir.setdefault(item.pagina, []).append(
-            (item.coordenadas, item.espaco_coordenadas or ESPACO_PDF)
+            (item.coordenadas, item.espaco_coordenadas or ESPACO_PDF, item.tipo_entidade)
         )
 
     caminhos_originais = list(ORIGINAIS_DIR.glob(f"{documento.hash_documento}*"))
@@ -912,61 +908,48 @@ def obter_documento_parcial(
             f"{documento.nome_original}_censurado.pdf",
         )
 
+    # Nao reutilizar PDFs parciais legados sem prova de cobertura. Deriva em
+    # pasta privada exclusiva por requisicao, sem apagar nem alterar os
+    # arquivos existentes. O arquivo temporario so vive ate o envio.
+    pasta = tempfile.TemporaryDirectory(prefix="parcial-", dir=CENSURADOS_DIR)
     try:
-        nome_saida = (
-            f"{documento.hash_documento}_parcial_nivel{nivel}_"
-            f"{chave_dos_itens(itens_para_cobrir)}.pdf"
-        )
-        caminho_parcial = CENSURADOS_DIR / nome_saida
-
-        # Cache da versao (doc, nivel, caixas): regenerar um PDF rasterizado
-        # de 150 dpi por pedido custa caro em servidor de empresa. O nome ja
-        # carrega a assinatura das caixas, entao cache desatualizado nao
-        # acontece: itens diferentes caem em arquivo diferente.
-        if caminho_parcial.is_file():
-            registrar(
-                db, request, usuario_atual.user_id, ACAO_VER_PARCIAL,
-                documento=documento, detalhe=f"parcial_nivel{nivel}_cache",
-            )
-            return responder_arquivo(
-                caminho_parcial,
-                f"{documento.nome_original}_parcial_nivel{nivel}.pdf",
-            )
-
         caminho_parcial = get_scanner().gerar_pdf_parcial(
             file_path=str(caminhos_originais[0]),
             itens_para_cobrir=itens_para_cobrir,
-            dir_destino=CENSURADOS_DIR,
-            nome_saida=nome_saida,
+            dir_destino=Path(pasta.name),
+            nome_saida="parcial.pdf",
         )
-    except NenhumaMascaraAplicavel:
-        # Havia item a cobrir, mas nenhuma caixa era utilizavel. Servir o
-        # parcial assim seria o original sem nenhuma tarja; a versao
-        # integralmente censurada e mais restritiva e ainda entrega algo
-        # honesto ao usuario.
-        logger.warning(
-            f"Doc {documento.doc_id}: nenhuma caixa aplicavel na descensura "
-            "parcial; servindo a versao censurada."
+        registrar(
+            db, request, usuario_atual.user_id, ACAO_VER_PARCIAL,
+            documento=documento, detalhe=f"parcial_nivel{nivel}",
         )
-        registrar(db, request, usuario_atual.user_id, ACAO_VER_PARCIAL, documento=documento)
-        return responder_arquivo(
-            caminho_armazenado(documento, db),
-            f"{documento.nome_original}_censurado.pdf",
+        resposta = responder_arquivo(
+            caminho_parcial,
+            f"{documento.nome_original}_parcial_nivel{nivel}.pdf",
         )
+        resposta.background = BackgroundTask(pasta.cleanup)
+        return resposta
+    except NenhumaMascaraAplicavel as exc:
+        pasta.cleanup()
+        emitir_operacional("descensura_sem_mascaras", "negado", doc_id=documento.doc_id)
+        # O arquivo integral legado permanece acessivel em sua rota propria;
+        # nao o usar como substituto sem comprovar cobertura desta derivacao.
+        registrar(
+            db, request, usuario_atual.user_id, ACAO_VER_PARCIAL,
+            documento=documento, detalhe="parcial_mapeamento_incompleto",
+            resultado=RESULTADO_NEGADO,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Nao foi possivel validar todas as tarjas da versao parcial.",
+        ) from exc
     except Exception as e:
+        pasta.cleanup()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Falha ao gerar a descensura parcial.",
         ) from e
 
-    registrar(
-        db, request, usuario_atual.user_id, ACAO_VER_PARCIAL,
-        documento=documento, detalhe=f"parcial_nivel{nivel}",
-    )
-    return responder_arquivo(
-        caminho_parcial,
-        f"{documento.nome_original}_parcial_nivel{nivel}.pdf",
-    )
 
 
 # Upload em lote: cada arquivo fica como Documento AGUARDANDO; a fila
@@ -1606,7 +1589,7 @@ def processar_upload_da_fila(doc_id: int, retomar: bool = False) -> None:
                         documento.caminho_storage = str(destino)
                     db.commit()
             except Exception:
-                logger.error("Lote: falha ao processar doc %s.", doc_id)
+                emitir_operacional("processar_documento_lote", "erro", doc_id=doc_id)
                 db.rollback()
                 _marcar_erro_da_fila(db, doc_id)
     finally:

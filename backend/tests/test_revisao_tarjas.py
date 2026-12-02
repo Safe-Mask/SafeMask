@@ -69,7 +69,7 @@ def _eventos(db, doc_id, acao):
 @pytest.mark.parametrize("valor, tipo, esperado", [
     ("529.982.247-25", "CPF", "•••.•••.•••-25"),
     ("11.222.333/0001-81", "CNPJ", "••.•••.•••/••••-81"),
-    ("titular@exemplo.com.br", "EMAIL", "•••••••@•••••••.•••.br"),
+    ("titular@exemplo.com.br", "EMAIL", "**@**"),
     ("4111 1111 1111 1111", "CARTAO", "•••• •••• •••• 1111"),
     ("61 99876-5432", "TELEFONE", "•• •••••-••32"),
     ("1234", "ENDERECO", "••••"),
@@ -88,6 +88,7 @@ def test_analise_devolve_achados_mascarados_e_nao_grava_nada(client, seed, tmp_p
     resposta = _analisar(client, seed, _pdf())
 
     assert sorted(a["tipo"] for a in resposta["achados"]) == ["CNPJ", "CPF", "EMAIL"]
+    assert next(a["valor_mascarado"] for a in resposta["achados"] if a["tipo"] == "EMAIL") == "**@**"
     texto = json.dumps(resposta, ensure_ascii=False)
     for dado in (CPF, EMAIL, CNPJ, "529.982", "titular"):
         assert dado not in texto, f"dado inteiro na resposta: {dado}"
@@ -195,3 +196,17 @@ def test_consulta_e_csv_mostram_o_detalhe(client, seed):
     revisao = [e for e in eventos if e["acao"] == "revisar_tarjas"]
     assert revisao and revisao[0]["detalhe"].startswith("desmarcados=0; acrescentados=1")
     assert COLUNAS_CSV[-1] == "Detalhe"
+
+
+def test_revisao_nao_exibe_fragmento_de_email_em_outro_achado(client, seed):
+    conteudo = gerar_pdf_texto([
+        "Documento ficticio com sobreposicao",
+        "1198765-4321@example.invalid",
+        "61 99876-5432",
+    ])
+    corpo = _analisar(client, seed, conteudo)
+    emails = [a for a in corpo["achados"] if a["tipo"] == "EMAIL"]
+    telefones = [a for a in corpo["achados"] if a["tipo"] == "TELEFONE"]
+    assert [a["valor_mascarado"] for a in emails] == ["**@**"]
+    assert len(telefones) == 2
+    assert {a["valor_mascarado"] for a in telefones} == {"••••", "•• •••••-••32"}

@@ -1,0 +1,16 @@
+[Unit]
+Description=SafeMask - monitor passivo de backups
+ConditionPathExists=/etc/safemask/backup-producao.habilitado
+OnFailure=safemask-backup-alerta@%n.service
+
+[Service]
+Type=oneshot
+User=safemask_backup
+Group=safemask_backup
+WorkingDirectory=/opt/safemask
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ExecStart=/opt/safemask/.venv/bin/python /opt/safemask/scripts/backup_coordenado.py monitorar --destino /srv/safemask/backups --max-horas 26
+TimeoutStartSec=10min

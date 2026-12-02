@@ -47,14 +47,14 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
   - Expor status e recuperação/retry à UI; atualmente a listagem apresenta status, detalhes do documento pela rota `GET /documentos/censurados/{id}`
   - Falha isolada por arquivo: um PDF quebrado não trava o lote
 - [x] **1.3 Download dinâmico como padrão**
-  - `GET /parcial` promove a entrega principal (original só nível ≥ 3, tarjado fixo como fallback defensivo)
-  - **Cache real de versões** por `(doc_id, nivel)`: `gerar_pdf_parcial` reutiliza `_parcial_nivel{N}.pdf` existente em vez de regenerar; invalidação quando política/original muda
+  - `GET /parcial` promove a entrega principal (original só nível ≥ 3, tarjado fixo quando não há itens a cobrir; derivação inválida responde 409)
+  - **Derivação validada por pedido:** não reutiliza versões parciais antigas; qualquer caixa inválida impede a entrega. A restauração de cache verificável depende de integridade e isolamento dos artefatos (#280).
 - [x] **1.4 Auditoria formalizada**
   - Todo download registra: `doc_id, nivel_cargo_requisitante, versao_entregue (n/n), motivo`
   - Acesso negado também (já há `registrar_acesso_negado` — padronizar mensagens)
 - [x] **1.5 Testes do fluxo**
   - `test_upload_lote.py`: lote com 3 PDFs (1 quebrado de propósito), fila processa, status correto
-  - `test_entrega_niveis.py`: mesmo doc pedido por 3 cargos → 3 versões certas + cache reutilizável
+  - `test_entrega_niveis.py`: mesmo doc pedido por 3 cargos → 3 versões certas e nova validação a cada pedido
   - e2e (`scripts/e2e.py`) atualizado com o fluxo lote→scan→pedidos por nível
 - [ ] **1.6 Painel (mínimo necessário, #283)**
   - Wizard de upload aceita múltiplos arquivos + fila visível (status em tempo real, polling)
@@ -64,7 +64,7 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
 
 - [x] **2.1 Docker Compose**: serviços `db`, `api` e `web`, volumes persistentes e Tesseract `por` no build. NER não embutido; o fluxo Gemini segue pendente.
 - [x] **2.2 Telas locais**: nginx serve a raiz e o frontend; `config.js` usa a API local. Não é necessário servir os estáticos pelo FastAPI para a demo.
-- [ ] **2.3 Seed de instalação (#285)**: existe `app.tarefas.popular_demo` para dados fictícios; administrador inicial e cadastro de membros da mesma empresa ainda precisam de implementação/validação. O cadastro público atual cria uma organização por cadastro.
+- [x] **2.3 Seed de instalação (#285)**: seed fictício e modo empresarial opcional para banco vazio, com administrador inicial e cadastro por convite na mesma empresa. Ver [instalação empresarial](documentation/operacao/instalacao-empresa.md). No modo padrão, cada cadastro público continua criando uma organização.
 - [x] **2.4 Suporte a `DATABASE_URL` local**: PostgreSQL no Compose; SQLite é usado em testes.
 - [ ] **2.5 Limpeza cloud**: remover `render.yaml`, `vercel.json`, `scripts/warmup.sh`, referências Neon/Render de `docs/` e README
 - [ ] **2.6 E-mail opcional**: Brevo só com env ativa; recuperação de senha por admin do painel (ou desativada)
@@ -120,7 +120,8 @@ legada e a demo em Docker usa regex, validação e OCR.
 | #285 | Definir admin inicial e membros da mesma empresa, sem credenciais fixas. |
 
 A entrega de hoje não garante LGPD, anonimização integral, criptografia em
-repouso, recuperação de fila nem prontidão para uso empresarial. Usar
+repouso nem prontidão para uso empresarial. A recuperação de fila foi validada
+em laboratório PostgreSQL e o modo empresarial é opcional (entrega `ff83ca1`). Usar
 [o roteiro local](documentation/como-testar.md). Para operação futura:
 [recuperação](documentation/operacao/recuperacao-operacional.md) e
 [rollback](documentation/operacao/rollback-por-versao.md).

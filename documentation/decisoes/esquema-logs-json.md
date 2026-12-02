@@ -1,8 +1,9 @@
 # Definição do esquema JSON de logs (#146)
 
 **Referência:** contrato proposto em main `4f50bd1`, 01/12/2026.
-**Implementação local:** integração do emissor da trilha de auditoria, sem
-ativação de coletor ou política de retenção em servidor.
+**Implementação local:** integração dos emissores de auditoria e dos
+logs técnicos próprios do backend, sem ativação de coletor ou política de
+retenção em servidor.
 Relacionadas: #93, #114 (padronização), #151 (integração), #119 (retenção).
 
 ## Situação atual
@@ -12,11 +13,12 @@ A função `registrar` em `backend/app/core/audit.py` persiste eventos em
 ação, horário, IP, referências de documento/equipe/cargo/alvo, resultado e
 detalhe. As rotas de consulta e CSV aplicam as permissões de supervisor/líder
 nas suas equipes; o JSON atual de `GET /auditoria` é uma representação para a
-interface que inclui nomes. O canal `safemask.audit.json` agora emite este contrato exclusivamente para
-eventos da trilha e erros do próprio registro. Os demais logs técnicos
-(scanner, SQL, Uvicorn etc.) não foram convertidos neste escopo.
+interface que inclui nomes. O canal `safemask.audit.json` emite este
+contrato exclusivamente para eventos da trilha e erros do próprio registro.
+O canal `safemask.operacional.json` emite os eventos técnicos produzidos
+explicitamente pelo backend e scanner próprios do SafeMask.
 
-O contrato abaixo descreve a saída estruturada da trilha, não o
+O contrato abaixo descreve a saída estruturada dos dois canais, não o
 formato do endpoint. Não copiar indiscriminadamente nomes e títulos
 da API para o log operacional. A trilha persistida continua sendo a fonte
 de auditoria; se sua gravação falhar, emitir evento técnico seguro.
@@ -128,7 +130,7 @@ de usuário. O código abaixo é o contrato para a integração:
   inválido e campos extras. O campo `acao` também precisa de allowlist no
   emissor (o regex do schema não valida semântica).
 
-## Integração local (#151 / #114)
+## Integração local da auditoria (#151)
 
 `app.core.audit.registrar` mantém a escrita no banco, faz uma captura dos
 metadados públicos do evento antes da confirmação e emite uma única linha JSON
@@ -148,5 +150,54 @@ uma linha JSON. A trilha persistida é a referência.
 Verificação em banco fictício: `cd backend && python -m pytest -q tests/test_logs_estruturados.py`.
 Os testes capturam a linha real emitida, exercitam login HTTP, transações,
 rollback, savepoint, falha do banco/coletor, ações permitidas e ausência de
-conteúdos privados. A padronização de toda saída técnica e a configuração do
-coletor/rotação no ambiente operacional não fazem parte desta mudança.
+conteúdos privados.
+
+## Integração dos logs técnicos próprios (#114)
+
+`app.core.logs_operacionais.emitir_operacional` usa uma tabela fechada de
+pares ação/resultado com nível e motivo fixos. Não recebe mensagem livre,
+exceção, argumentos de SQL, valores de configuração ou payloads. IDs de
+documento aceitam somente inteiros positivos, e duração somente inteiros não
+negativos; campos indisponíveis ficam nulos. Ações/resultados desconhecidos
+são descartados. O handler dedicado em stderr rejeita registros não emitidos
+pela função, inclusive registros propagados de loggers descendentes; o canal
+não propaga ao root. Isso evita misturar mensagens acidentais com os eventos
+estruturados, mas não é uma barreira contra código arbitrário executado no
+mesmo processo.
+
+Os pontos convertidos são os logs próprios em `backend/app` e
+`backend/scanner`: inicialização/configuração, fallback de autorização, envio
+de e-mail, validação/scan/OCR/geração de PDF, consulta lenta, migração de
+organização legada, fila e retenções. Uma ação de início (por exemplo,
+`iniciar_scan`) descreve somente a etapa iniciada, não o sucesso de toda a
+operação; `consulta_lenta` é uma consulta concluída, com WARNING e duração.
+Eventos de PDF, liberação de trava e descensura usam o ID do documento quando
+disponível, sem nomes, caminhos, hashes ou conteúdo. O scanner não altera mais
+o logger raiz ao ser importado.
+
+Não são emitidas contagens de dados sensíveis, valores de configuração,
+texto de SQL nem data/contagem do expurgo nessa saída de esquema v1. A CLI de
+expurgo continua a mostrar sua contagem e política no terminal. O diagnóstico
+de valores específicos deve ser feito em ambiente restrito; não se deve
+ampliar o schema para carregar texto arbitrário. Não houve alteração da
+política, transações ou agendamento das retenções, nem mudança no canal de
+auditoria e na autorização.
+
+Este escopo **não intercepta nem padroniza logs do Uvicorn, bibliotecas,
+infraestrutura, console do navegador, stdout de CLIs administrativas, ou saídas externas de
+ferramentas**. Em particular, logs de acesso do servidor podem conter URL
+ou query string e precisam de política independente antes de ingestão em
+coletor. A CLI de popular dados demo imprime credencial para entrega manual;
+não encaminhar sua saída a coletor compartilhado. Não ativar novos coletores
+nem afirmar que todo stderr/stdout do processo esteja em JSON ou isento de
+dados pessoais. Os IDs dos eventos próprios ainda podem identificar pessoas
+indiretamente, e requerem acesso restrito. Coleta, rotação, retenção dos logs
+técnicos e validação em produção não fazem parte desta implementação.
+
+Validação local com dados exclusivamente fictícios:
+`cd backend && python -m pytest -q tests/test_logs_operacionais.py tests/test_logs_estruturados.py`.
+Os testes capturam o handler real, exercitam scan de PDF, listener SQL,
+fila, e-mail (transporte externo substituído), parser (falha controlada),
+configurações inválidas, rejeição de eventos desconhecidos, tentativa de
+misturar linha não autorizada e indisponibilidade do coletor. A auditoria
+persistida e a emissão após commit são testadas separadamente.

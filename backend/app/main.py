@@ -1,4 +1,3 @@
-import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -7,9 +6,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
 from app.core import fila, retencao_auditoria
-from app.core.config import CORS_ORIGIN_REGEX, CORS_ORIGINS, descrever
+from app.core.config import CORS_ORIGIN_REGEX, CORS_ORIGINS
 from app.core.empresa import inicializar_empresa
 from app.core.http_headers import HeadersSegurancaMiddleware
+from app.core.logs_operacionais import emitir_operacional
 from app.database import (
     Base,
     SessionLocal,
@@ -26,8 +26,6 @@ from app.database import (
 from app.migrations import aplicar
 from app.models.cargo import Cargo
 from app.routes import auditoria, auth, dashboard, documentos, equipes
-
-logger = logging.getLogger(__name__)
 
 middleware = [
     # Headers primeiro: assim valem tambem para as respostas JSON e para os
@@ -105,7 +103,7 @@ aplicar(
     finalizar=finalizar_boot,
 )
 
-logger.info("Configuracao ativa: %s", descrever())
+emitir_operacional("configuracao_ativa")
 
 app.include_router(auth.router)
 app.include_router(dashboard.router)

@@ -1,6 +1,5 @@
 import hashlib
 import json
-import logging
 import os
 import re
 from pathlib import Path
@@ -11,6 +10,7 @@ import pytesseract
 from PIL import ImageDraw
 from sqlalchemy.orm import Session
 
+from app.core.logs_operacionais import emitir_operacional
 from app.models.dado_sensivel import DadoSensivel
 from app.models.documentos import Documento
 from scanner.coordenadas import (
@@ -18,6 +18,7 @@ from scanner.coordenadas import (
     ESPACO_PIXEL,
     aplicar_margem,
     normalizar,
+    para_pixels,
     para_pontos,
 )
 from scanner.patterns import (
@@ -29,19 +30,18 @@ from scanner.patterns import (
     CPF_PATTERN,
     CRM_PATTERN,
     DATA_NASC_PATTERN,
+    EMAIL_MASK,
     EMAIL_PATTERN,
     PHONE_DETECTION_PATTERN,
     RG_PATTERN,
     increment_cpf_count,
     mask_cpf,
+    mask_email,
     mask_phone,
     valor_detectado,
 )
-from scanner.redaction import draw_structured_mask
+from scanner.redaction import draw_email_mask, draw_structured_mask
 from scanner.validadores import VALIDADORES
-
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
-logger = logging.getLogger(__name__)
 
 # OCR. Pagina sem texto extraivel (PDF escaneado) passa pelo Tesseract. No
 # Windows o instalador nao poe o executavel no PATH: o caminho vem de
@@ -89,17 +89,83 @@ def _ocr(imagem):
             "reconhecimento de texto (OCR), mas o idioma português do Tesseract "
             "não está instalado no servidor."
         ) from exc
+    # As duas chamadas do Tesseract devem descrever os mesmos tokens; uma
+    # leitura sem posicoes correspondentes nao permite provar cobertura.
+    if " ".join(texto.split()) != _texto_ocr(dados):
+        raise NenhumaMascaraAplicavel("Texto e coordenadas OCR divergentes.")
     return texto, dados
 
 
 class NenhumaMascaraAplicavel(ValueError):
-    """Havia o que cobrir, mas nenhuma caixa foi utilizavel.
+    """Nao foi possivel comprovar cobertura de todas as ocorrencias protegidas.
 
-    Distincto de um erro generico porque o destino nao e 500: o certo e servir
-    a versao integralmente censurada. Devolver o original aqui seria o pior
-    resultado possivel — o usuario pediu a versao parcial e receberia o
-    documento sem nenhuma tarja.
+    O chamador deve recusar a entrega ou usar a versao integralmente censurada.
     """
+
+
+def _tokens_ocr(dados):
+    try:
+        return [(i, str(v).strip()) for i, v in enumerate(dados["text"]) if str(v).strip()]
+    except (TypeError, KeyError) as exc:
+        raise NenhumaMascaraAplicavel("Posicoes OCR invalidas.") from exc
+
+
+def _texto_ocr(dados):
+    return " ".join(t for _, t in _tokens_ocr(dados))
+
+
+def _ocorrencias_ocr(valor, dados):
+    """Mapeia a expressao completa a tokens consecutivos, inclusive curtos.
+
+    Cada ocorrencia retorna todas as caixas dos tokens que a contem. Nao
+    aproxima uma expressao por palavras soltas, o que deixava partes visiveis.
+    """
+    tokens = _tokens_ocr(dados)
+    texto = " ".join(t for _, t in tokens)
+    spans = []
+    pos = 0
+    for i, token in tokens:
+        spans.append((i, pos, pos + len(token)))
+        pos += len(token) + 1
+    ocorrencias = []
+    for m in re.finditer(re.escape(" ".join(valor.split())), texto):
+        caixas = []
+        for i, inicio, fim in spans:
+            if inicio >= m.end() or fim <= m.start():
+                continue
+            try:
+                x, y = float(dados["left"][i]), float(dados["top"][i])
+                caixas.append([x, y, x + float(dados["width"][i]), y + float(dados["height"][i])])
+            except (TypeError, KeyError, IndexError, ValueError, OverflowError) as exc:
+                raise NenhumaMascaraAplicavel("Posicoes OCR invalidas.") from exc
+        ocorrencias.append(caixas)
+    return ocorrencias
+
+
+def _contagem_texto(texto, valor):
+    return len(list(re.finditer(re.escape(" ".join(valor.split())), " ".join(texto.split()))))
+
+
+def _limites_pagina(page):
+    # As coordenadas PDF sao absolutas; o raster usa o CropBox visivel.
+    return getattr(page, "cropbox", (0, 0, float(page.width), float(page.height)))
+
+
+def _caixa_visivel(coord, espaco, limites, tamanho_raster=None):
+    """Valida a caixa contra a area efetivamente desenhada."""
+    x0, top, x1, bottom = limites
+    if espaco == ESPACO_PIXEL:
+        largura, altura = x1 - x0, bottom - top
+        if tamanho_raster is not None:
+            largura, altura = para_pontos([0, 0, *tamanho_raster], ESPACO_PIXEL)[2:]
+        return normalizar(coord, espaco, largura, altura)
+    if espaco != ESPACO_PDF:
+        return None
+    try:
+        a, b, c, d = para_pontos(coord, espaco)
+    except ValueError:
+        return None
+    return normalizar([a - x0, b - top, c - x0, d - top], espaco, x1 - x0, bottom - top)
 
 
 def _desempacotar_caixa(item) -> tuple:
@@ -109,8 +175,8 @@ def _desempacotar_caixa(item) -> tuple:
     """
     if (isinstance(item, list | tuple) and len(item) == 2
             and isinstance(item[1], str)):
-        return list(item[0]), item[1]
-    return list(item), ESPACO_PDF
+        return item[0], item[1]
+    return item, ESPACO_PDF
 
 
 # (nivel_requerido, tipo_entidade) por entidade do NER.
@@ -252,13 +318,10 @@ class DocumentScanner:
             os.path.exists(os.path.join(model_folder, "pytorch_model.bin"))
 
         if not modelo_existe:
-            logger.warning(
-                f"Pesos do modelo NER nao encontrados em {model_folder}. "
-                "Rodando apenas com deteccao por regex."
-            )
+            emitir_operacional("modelo_ner_ausente", "erro")
         else:
             try:
-                logger.info(f"Carregando IA customizada de {model_folder} ...")
+                emitir_operacional("iniciar_carregamento_ner")
                 # Import tardio: `transformers` arrasta torch (centenas de MB) e
                 # baixa a memoria do container mesmo quando o NER nao e usado.
                 from transformers import pipeline
@@ -269,97 +332,78 @@ class DocumentScanner:
                     tokenizer=model_folder,
                     aggregation_strategy="simple"
                 )
-                logger.info("IA Carregada com sucesso!")
-            except Exception as e:
-                logger.error(f"Erro ao carregar modelo de {model_folder}: {e}")
+                emitir_operacional("carregar_modelo_ner")
+            except Exception:
+                emitir_operacional("carregar_modelo_ner", "erro")
                 self.ia = None
-                logger.warning("Rodando apenas com deteccao por regex.")
+                emitir_operacional("scanner_somente_regex")
 
         sem_mapa = entidades_sem_mapa(model_folder)
         if sem_mapa:
-            logger.warning(
-                "Modelo emite entidade(s) sem regra no scanner, descartada(s): "
-                f"{sorted(sem_mapa)}. Treine de novo ou acrescente a "
-                "MAPA_ENTIDADES_NER."
-            )
+            emitir_operacional("modelo_ner_sem_mapa", "erro")
 
         self.regex_config = configuracoes_regex()
 
-    def _salvar_dado(self, db, doc_id, page, page_num, texto_secreto, entity_type, level, usando_ocr=False, ocr_data=None):
-        """Persiste um dado sensivel e devolve (salvos, coordenadas).
-
-        `page` e a pagina do pdfplumber; `ocr_data` as caixas do tesseract. As
-        coordenadas sao gravadas em um unico espaco, declarado em
-        `espaco_coordenadas`, porque so a descensura parcial as le de volta e
-        precisa saber se sao pontos ou pixels.
-        """
-        salt = bcrypt.gensalt()
-        valor_hash = bcrypt.hashpw(texto_secreto.encode('utf-8'), salt).decode('utf-8')
-        salvos = 0
-        coordenadas = []
-
-        if usando_ocr and ocr_data:
-            espaco = ESPACO_PIXEL
-            largura_pagina = float(page.width)
-            altura_pagina = float(page.height)
-            palavras_secreta = {p for p in texto_secreto.split() if len(p) > 2}
-
-            for i, word in enumerate(ocr_data['text']):
-                word_clean = word.strip(".,;:!?()[]")
-                if not word_clean or word_clean not in palavras_secreta:
-                    continue
-
-                x0 = ocr_data['left'][i]
-                y0 = ocr_data['top'][i]
-                x1 = x0 + ocr_data['width'][i]
-                y1 = y0 + ocr_data['height'][i]
-
-                if self._salvar_caixa(
-                    db, doc_id, page_num, entity_type, valor_hash, level, espaco,
-                    [x0, y0, x1, y1], largura_pagina, altura_pagina,
-                    coordenadas,
-                ):
-                    salvos += 1
+    def _salvar_dado(self, db, doc_id, page, page_num, texto_secreto, entity_type, level,
+                      usando_ocr=False, ocr_data=None, texto_pagina=None, tamanho_raster=None):
+        """Persiste todas as caixas; cobertura incompleta impede gerar o PDF."""
+        espaco = ESPACO_PIXEL if usando_ocr else ESPACO_PDF
+        if usando_ocr:
+            ocorrencias = _ocorrencias_ocr(texto_secreto, ocr_data)
         else:
-            espaco = ESPACO_PDF
-            largura_pagina = float(page.width)
-            altura_pagina = float(page.height)
+            ocorrencias = [
+                [[res["x0"], res["top"], res["x1"], res["bottom"]]]
+                for res in page.search(re.escape(texto_secreto))
+            ]
+        esperadas = _contagem_texto(texto_pagina, texto_secreto) if texto_pagina is not None else None
+        # Uma marca manual pode aparecer em outras paginas. So o trecho
+        # realmente ausente pode ser pulado; se detectado, deve ser mapeado.
+        if entity_type == TIPO_MANUAL and esperadas == 0 and not ocorrencias:
+            return 0, []
+        if not ocorrencias or (esperadas is not None and len(ocorrencias) != esperadas):
+            raise NenhumaMascaraAplicavel("Nao foi possivel mapear todas as ocorrencias.")
+        coordenadas = [c for ocorrencia in ocorrencias for c in ocorrencia]
+        limites = _limites_pagina(page)
+        if any(not ocorrencia for ocorrencia in ocorrencias) or any(
+            _caixa_visivel(c, espaco, limites, tamanho_raster) is None for c in coordenadas
+        ):
+            raise NenhumaMascaraAplicavel("Uma ou mais caixas dos achados sao invalidas.")
+        # Somente depois de validar todas as ocorrencias, gravamos suas caixas.
+        valor_hash = bcrypt.hashpw(texto_secreto.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+        for coord in coordenadas:
+            db.add(DadoSensivel(
+                doc_id=doc_id, tipo_entidade=entity_type, conteudo_hash=valor_hash,
+                pagina=page_num, coordenadas=[round(float(v), 3) for v in coord],
+                espaco_coordenadas=espaco, nivel_requerido=level,
+            ))
+        return len(coordenadas), coordenadas
 
-            for res in page.search(re.escape(texto_secreto)):
-                if self._salvar_caixa(
-                    db, doc_id, page_num, entity_type, valor_hash, level, espaco,
-                    [res['x0'], res['top'], res['x1'], res['bottom']],
-                    largura_pagina, altura_pagina,
-                    coordenadas,
-                ):
-                    salvos += 1
+    @staticmethod
+    def _limites_caixa_pil(img_pagina, coord, espaco, margem=2):
+        """Mesmos limites raster usados para pintar e detectar sobreposicao."""
+        # Normaliza a ordem antes da margem (uma caixa invertida nao pode
+        # perder as bordas que seriam protegidas).
+        x0, top, x1, bottom = para_pontos(coord, espaco)
+        x0, x1 = sorted((x0, x1))
+        top, bottom = sorted((top, bottom))
+        pontos = aplicar_margem([x0, top, x1, bottom], ESPACO_PDF, margem=margem)
+        # O OCR ja esta no raster final. Reprojetar seus pixels como pontos
+        # aplica indevidamente o deslocamento do CropBox.
+        if espaco == ESPACO_PIXEL:
+            px0, ptop, px1, pbottom = para_pixels(pontos, ESPACO_PDF)
+        else:
+            x0, top, x1, bottom = pontos
+            px0, ptop = img_pagina._reproject((x0, top))
+            px1, pbottom = img_pagina._reproject((x1, bottom))
+        px0, px1 = sorted((px0, px1))
+        ptop, pbottom = sorted((ptop, pbottom))
+        px0, ptop = max(0, px0), max(0, ptop)
+        px1 = min(img_pagina.original.width - 1, px1)
+        pbottom = min(img_pagina.original.height - 1, pbottom)
+        if px1 <= px0 or pbottom <= ptop:
+            raise NenhumaMascaraAplicavel("A caixa nao cobre pixels do raster.")
 
-        return salvos, coordenadas
-
-    def _salvar_caixa(self, db, doc_id, page_num, entity_type, valor_hash, level,
-                      espaco, coord, largura_pagina, altura_pagina, acumulador):
-        """Grava uma caixa so depois de confirmar que ela cobre algo.
-
-        Uma caixa degenerada (largura ou altura zero, coordenadas invertidas,
-        ou wholly fora da pagina) nao protege nada e so polui a tabela — mas o
-        pior efeito e silencioso: ela entra no `itens_para_cobrir` da
-        descensura parcial e faz o gerador reprojetar um valor invalido.
-        """
-        if normalizar(coord, espaco, largura_pagina, altura_pagina) is None:
-            return False
-        db.add(
-            DadoSensivel(
-                doc_id=doc_id,
-                tipo_entidade=entity_type,
-                conteudo_hash=valor_hash,
-                pagina=page_num,
-                coordenadas=[round(float(v), 3) for v in coord],
-                espaco_coordenadas=espaco,
-                nivel_requerido=level,
-            )
-        )
-        acumulador.append(list(coord))
-        return True
+        return px0, ptop, px1, pbottom
 
     def _desenhar_caixa_pil(
         self,
@@ -368,22 +412,11 @@ class DocumentScanner:
         structured_mask: str | None = None,
         espaco: str = ESPACO_PDF,
     ):
-        """Cobre uma coordenada com tarja preta ou máscara estruturada.
-
-        O pdfplumber.drawing (wand/ImageMagick) pode estar ausente e nao desenhar
-        nada silenciosamente; aqui convertemos as coords para pixels da imagem
-        renderizada e desenhamos com ImageDraw (PIL).
-
-        `espaco` diz se `coord` ja esta em pixels (OCR) ou em pontos do PDF.
-        """
-        try:
-            pontos = aplicar_margem(para_pontos(coord, espaco), ESPACO_PDF)
-        except ValueError:
+        """Cobre as coordenadas com tarja opaca ou mascara estruturada."""
+        px0, ptop, px1, pbottom = self._limites_caixa_pil(img_pagina, coord, espaco)
+        if structured_mask == EMAIL_MASK:
+            draw_email_mask(img_pagina.original, (px0, ptop, px1, pbottom))
             return
-        x0, top, x1, bottom = pontos
-        px0, ptop = img_pagina._reproject((x0, top))
-        px1, pbottom = img_pagina._reproject((x1, bottom))
-
         if structured_mask:
             draw_structured_mask(
                 img_pagina.original,
@@ -395,6 +428,33 @@ class DocumentScanner:
         ImageDraw.Draw(img_pagina.original).rectangle(
             [px0, ptop, px1, pbottom], fill="black"
         )
+
+    def _desenhar_tarjas_pagina(self, img_pagina, tarjas):
+        """Resolve conflitos entre caixas antes de pintar a pagina.
+
+        Uma mascara que reproduz caracteres reais (telefone) nao pode
+        recoloca-los em outra posicao se sua caixa sobrepoe outro achado
+        protegido. Usa tarja opaca nesse conflito, sem mudar os itens/cargos.
+        A mascara fixa de email nao divulga caracteres e e pintada por ultimo.
+        """
+        # A margem de desenho pode tocar caixas de linhas/colunas vizinhas.
+        # Compare a area real dos achados, nao a margem protetora adicional.
+        caixas = [self._limites_caixa_pil(img_pagina, coord, espaco, margem=0)
+                  for coord, espaco, _, _ in tarjas]
+
+        def sobrepoe(a, b):
+            return (a[0] < b[2] and b[0] < a[2]
+                    and a[1] < b[3] and b[1] < a[3])
+
+        # Ordenacao estavel: preserve a ordem usual de outras mascaras.
+        for i in sorted(range(len(tarjas)), key=lambda i: tarjas[i][2] == EMAIL_MASK):
+            coord, espaco, mascara, grupo = tarjas[i]
+            if mascara and any(c.isalnum() for c in mascara) and any(
+                outro_grupo != grupo and sobrepoe(caixas[i], caixas[j])
+                for j, (_, _, _, outro_grupo) in enumerate(tarjas)
+            ):
+                mascara = None
+            self._desenhar_caixa_pil(img_pagina, coord, structured_mask=mascara, espaco=espaco)
 
     def scan_and_save(self, file_path: str, db: Session, user_team_id: int,
                       nome_original: str = None, nivel_seguranca: int = 1,
@@ -424,7 +484,7 @@ class DocumentScanner:
             if documento is not None:
                 documento.status_processamento = "ERRO"
                 db.flush()
-                logger.error(f"Documento {documento.doc_id} marcado como ERRO.")
+                emitir_operacional("marcar_scan_erro", "erro", doc_id=documento.doc_id)
             else:
                 self._marcar_erro(db, user_team_id, nome_original or file_path)
             raise
@@ -448,7 +508,7 @@ class DocumentScanner:
         if documento:
             documento.status_processamento = "ERRO"
             db.flush()
-            logger.error(f"Documento {documento.doc_id} marcado como ERRO.")
+            emitir_operacional("marcar_scan_erro", "erro", doc_id=documento.doc_id)
 
     def _scan(self, file_path: str, db: Session, user_team_id: int,
               nome_original: str = None, nivel_seguranca: int = 1,
@@ -497,7 +557,7 @@ class DocumentScanner:
             db.add(novo_doc)
             db.flush()
 
-        logger.info(f"Scan Iniciado: {doc_name} (ID: {novo_doc.doc_id})")
+        emitir_operacional("iniciar_scan", doc_id=novo_doc.doc_id)
         sensitive_count = 0
         cpf_censored_count = 0
         paginas_para_pdf = []
@@ -511,7 +571,7 @@ class DocumentScanner:
                 ocr_data = None
 
                 if not texto or len(texto.strip()) < 20:
-                    logger.info(f"Pagina {page_num} parece ser imagem. Ativando OCR...")
+                    emitir_operacional("iniciar_ocr", doc_id=novo_doc.doc_id)
                     usando_ocr = True
                     texto, ocr_data = _ocr(img_pagina.original)
 
@@ -520,6 +580,7 @@ class DocumentScanner:
                     continue
 
                 segredos_encontrados = []
+                tarjas = []
 
                 for achado_id, tipo, segredo in self._achados_da_pagina(texto, page_num):
                     # Desmarcado na revisao: nao e tarjado nem gravado, mas
@@ -531,7 +592,8 @@ class DocumentScanner:
                     count, coords = self._salvar_dado(
                         db, novo_doc.doc_id, page, page_num,
                         segredo, tipo, niveis.get(tipo, self.regex_config[tipo]['level']),
-                        usando_ocr, ocr_data
+                        usando_ocr, ocr_data, texto_pagina=texto,
+                        tamanho_raster=img_pagina.original.size,
                     )
                     sensitive_count += count
                     cpf_censored_count = increment_cpf_count(
@@ -545,16 +607,12 @@ class DocumentScanner:
                         if tipo == "CPF"
                         else mask_phone(segredo)
                         if tipo == "TELEFONE"
+                        else mask_email(segredo)
+                        if tipo == "EMAIL"
                         else None
                     )
                     espaco = ESPACO_PIXEL if usando_ocr else ESPACO_PDF
-                    for c in coords:
-                        self._desenhar_caixa_pil(
-                            img_pagina,
-                            c,
-                            structured_mask=structured_mask,
-                            espaco=espaco,
-                        )
+                    tarjas.extend((c, espaco, structured_mask, achado_id) for c in coords)
 
                 # Trechos acrescentados na revisao: cobertos onde aparecerem,
                 # com o nivel mais alto da politica (so o lider ve na parcial).
@@ -562,7 +620,8 @@ class DocumentScanner:
                     count, coords = self._salvar_dado(
                         db, novo_doc.doc_id, page, page_num,
                         trecho, TIPO_MANUAL, niveis.get(TIPO_MANUAL, NIVEL_MANUAL),
-                        usando_ocr, ocr_data
+                        usando_ocr, ocr_data, texto_pagina=texto,
+                        tamanho_raster=img_pagina.original.size,
                     )
                     if not count:
                         continue
@@ -570,8 +629,7 @@ class DocumentScanner:
                     segredos_encontrados.append(trecho)
                     sensitive_count += count
                     espaco = ESPACO_PIXEL if usando_ocr else ESPACO_PDF
-                    for c in coords:
-                        self._desenhar_caixa_pil(img_pagina, c, structured_mask=None, espaco=espaco)
+                    tarjas.extend((c, espaco, None, ("manual", trecho)) for c in coords)
 
                 texto_limpo = texto
                 for segredo in segredos_encontrados:
@@ -612,15 +670,20 @@ class DocumentScanner:
                                 count, coords = self._salvar_dado(
                                     db, novo_doc.doc_id, page, page_num,
                                     palavra_exata, tipo_banco, nivel,
-                                    usando_ocr, ocr_data
+                                    usando_ocr, ocr_data, texto_pagina=texto,
+                                    tamanho_raster=img_pagina.original.size,
                                 )
                                 sensitive_count += count
                                 segredos_encontrados.append(palavra_exata)
 
                                 espaco = ESPACO_PIXEL if usando_ocr else ESPACO_PDF
-                                for c in coords:
-                                    self._desenhar_caixa_pil(img_pagina, c, espaco=espaco)
+                                tarjas.extend(
+                                    (c, espaco, EMAIL_MASK if tipo_banco == "EMAIL" else None,
+                                     ("ner", tipo_banco, palavra_exata))
+                                    for c in coords
+                                )
 
+                self._desenhar_tarjas_pagina(img_pagina, tarjas)
                 if usando_ocr:
                     paginas_para_pdf.append(img_pagina.original.convert("RGB"))
                 else:
@@ -630,7 +693,7 @@ class DocumentScanner:
                     # com camada de texto. Salvar `original` preserva as tarjas.
                     paginas_para_pdf.append(img_pagina.original.convert("RGB"))
 
-        logger.info(f"Total de segredos encontrados: {sensitive_count}")
+        emitir_operacional("concluir_deteccao", doc_id=novo_doc.doc_id)
 
         if paginas_para_pdf and dir_censurado:
             dir_censurado.mkdir(parents=True, exist_ok=True)
@@ -647,13 +710,13 @@ class DocumentScanner:
                 append_images=paginas_para_pdf[1:]
             )
 
-            logger.info(f"PDF tarjado gerado em: {caminho_tarjado}")
+            emitir_operacional("gerar_pdf_tarjado", doc_id=novo_doc.doc_id)
 
             novo_doc.caminho_storage = str(caminho_tarjado)
             novo_doc.status_processamento = "CONCLUIDO"
         else:
             novo_doc.status_processamento = "ERRO"
-            logger.error("Nenhuma pagina processada para gerar PDF tarjado.")
+            emitir_operacional("gerar_pdf_tarjado", "erro", doc_id=novo_doc.doc_id)
 
         novo_doc.cpf_censurados = cpf_censored_count
 
@@ -687,7 +750,7 @@ class DocumentScanner:
                 # exemplo, sequencias repetidas e outros codigos).
                 validador = VALIDADORES.get(tipo)
                 if validador is not None and not validador(segredo):
-                    logger.info(f"{tipo} com validacao incorreta ignorado (pagina {page_num})")
+                    emitir_operacional("descartar_achado_invalido", "negado")
                     continue
                 if segredo in vistos:
                     continue
@@ -699,10 +762,27 @@ class DocumentScanner:
     @staticmethod
     def _contar_ocorrencias(page, valor: str, usando_ocr: bool, ocr_data) -> int:
         """Quantas vezes o valor aparece na pagina, sem gravar nada."""
-        if usando_ocr and ocr_data:
-            palavras = {p for p in valor.split() if len(p) > 2}
-            return sum(1 for w in ocr_data['text'] if w.strip(".,;:!?()[]") in palavras)
+        if usando_ocr:
+            return len(_ocorrencias_ocr(valor, ocr_data))
         return len(page.search(re.escape(valor)))
+
+    @staticmethod
+    def _achados_sobrepostos(texto, achados):
+        """Identifica achados que compartilham caracteres, sem alterar IDs."""
+        intervalos = sorted(
+            (m.start(), m.end(), achado_id)
+            for achado_id, _, valor in achados
+            for m in re.finditer(re.escape(valor), texto)
+        )
+        ativos = []
+        sobrepostos = set()
+        for inicio, fim, achado_id in intervalos:
+            ativos = [(outro_fim, outro_id) for outro_fim, outro_id in ativos if outro_fim > inicio]
+            for _, outro_id in ativos:
+                if outro_id != achado_id:
+                    sobrepostos.update((achado_id, outro_id))
+            ativos.append((fim, achado_id))
+        return sobrepostos
 
     def detectar_achados(self, file_path: str) -> list[dict]:
         """O que o upload tarjaria, sem gravar nada (revisao das tarjas).
@@ -721,8 +801,12 @@ class DocumentScanner:
                     texto, ocr_data = _ocr(page.to_image(resolution=150).original)
                 if not texto:
                     continue
-                for achado_id, tipo, valor in self._achados_da_pagina(texto, page_num):
+                achados_pagina = self._achados_da_pagina(texto, page_num)
+                sobrepostos = self._achados_sobrepostos(texto, achados_pagina)
+                for achado_id, tipo, valor in achados_pagina:
                     ocorrencias = self._contar_ocorrencias(page, valor, usando_ocr, ocr_data)
+                    if not ocorrencias or ocorrencias != _contagem_texto(texto, valor):
+                        raise NenhumaMascaraAplicavel("Nao foi possivel mapear todas as ocorrencias.")
                     if ocorrencias:
                         achados.append({
                             "id": achado_id,
@@ -730,6 +814,7 @@ class DocumentScanner:
                             "pagina": page_num + 1,
                             "valor": valor,
                             "ocorrencias": ocorrencias,
+                            "sobreposto": achado_id in sobrepostos,
                         })
         return achados
 
@@ -754,33 +839,31 @@ class DocumentScanner:
         with pdfplumber.open(file_path) as pdf:
             for page_num, page in enumerate(pdf.pages):
                 img_pagina = page.to_image(resolution=150)
-                largura, altura = float(page.width), float(page.height)
-                descartadas = 0
+                limites = _limites_pagina(page)
 
+                tarjas = []
                 for item in itens_para_cobrir.get(page_num, []):
-                    coord, espaco = _desempacotar_caixa(item)
-                    util = normalizar(coord, espaco, largura, altura)
-                    if util is None:
-                        descartadas += 1
-                        continue
-                    self._desenhar_caixa_pil(img_pagina, coord, espaco=espaco)
+                    tipo = None
+                    if isinstance(item, list | tuple) and len(item) == 3 and isinstance(item[1], str):
+                        coord, espaco = _desempacotar_caixa(item[:2])
+                        tipo = item[2]
+                    else:
+                        coord, espaco = _desempacotar_caixa(item)
+                    if _caixa_visivel(coord, espaco, limites, img_pagina.original.size) is None:
+                        raise NenhumaMascaraAplicavel("Caixa invalida na descensura parcial.")
+                    tarjas.append((coord, espaco, EMAIL_MASK if tipo == "EMAIL" else None, aplicadas))
                     aplicadas += 1
 
-                if descartadas:
-                    logger.warning(
-                        f"Pagina {page_num}: {descartadas} caixa(s) invalida(s) "
-                        "ignorada(s) na descensura parcial."
-                    )
+                self._desenhar_tarjas_pagina(img_pagina, tarjas)
                 paginas_para_pdf.append(img_pagina.original.convert("RGB"))
 
         if not paginas_para_pdf:
             raise ValueError("Nenhuma pagina disponivel para gerar o PDF parcial.")
 
-        # Havia o que cobrir e nada foi coberto: devolver o PDF assim seria
-        # entregar o original sem nenhuma tarja.
-        if total_caixas and aplicadas == 0:
+        # Toda caixa precisa corresponder a uma pagina e ter sido desenhada.
+        if aplicadas != total_caixas:
             raise NenhumaMascaraAplicavel(
-                f"{total_caixas} caixa(s) solicitada(s), nenhuma utilizavel."
+                f"{total_caixas} caixa(s) solicitada(s), {aplicadas} aplicadas."
             )
 
         dir_destino.mkdir(parents=True, exist_ok=True)
@@ -795,5 +878,5 @@ class DocumentScanner:
             save_all=True,
             append_images=paginas_para_pdf[1:]
         )
-        logger.info(f"PDF parcial gerado em: {caminho_parcial}")
+        emitir_operacional("gerar_pdf_parcial")
         return caminho_parcial

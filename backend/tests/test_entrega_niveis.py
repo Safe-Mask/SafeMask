@@ -1,8 +1,7 @@
 """Entrega dinamica por nivel: o coracao do modo servidor do SafeMask.
 
 O mesmo documento pedido por cargos diferentes recebe versoes diferentes, e a
-versao parcial tem cache por (documento, nivel, caixas a cobrir) — regenerar
-um PDF rasterizado a cada pedido custa alto. Cada entrega fica na auditoria
+versao parcial e derivada em cada pedido, sem confiar em arquivos antigos. Cada entrega fica na auditoria
 com o detalhe do que foi servido.
 """
 
@@ -65,12 +64,10 @@ def doc_nivel_supervisor(client, seed, scanner_registrado):
     return scanner, upload.json()["doc_id"]
 
 
-def test_membro_recebe_parcial_e_segunda_busca_usa_cache(
+def test_membro_recebe_parcial_revalidada_em_cada_pedido(
     client, seed, doc_nivel_supervisor
 ):
-    """Membro (nivel 1) pega a versao tarjada; repetir o pedido nao regera."""
-    import pathlib
-
+    """Membro (nivel 1) pega a versao tarjada; repetir o pedido regera e revalida."""
     scanner, doc_id = doc_nivel_supervisor
     db = seed["db"]
 
@@ -82,11 +79,11 @@ def test_membro_recebe_parcial_e_segunda_busca_usa_cache(
     segunda = _parcial(client, seed, doc_id)
     assert segunda.status_code == 200
     assert segunda.content == primeira.content
-    assert scanner.chamadas_parcial == 1  # cache, nao regeracao
+    assert scanner.chamadas_parcial == 2
 
     detalhes = [e.detalhe for e in _eventos(db, doc_id, acao="ver_parcial")]
     assert "parcial_nivel1" in detalhes
-    assert "parcial_nivel1_cache" in detalhes
+    assert "parcial_nivel1_cache" not in detalhes
 
 
 def test_supervisor_recebe_a_censurada_fixa(client, seed, doc_nivel_supervisor):
@@ -117,8 +114,8 @@ def test_lider_recebe_o_original_integral(client, seed, doc_nivel_supervisor):
     assert detalhes[-1] == "original_integral"
 
 
-def test_mudanca_nos_itens_invalida_o_cache(client, seed, doc_nivel_supervisor):
-    """Item novo muda a assinatura das caixas; a nova versao e regerada."""
+def test_mudanca_nos_itens_reflete_na_nova_parcial(client, seed, doc_nivel_supervisor):
+    """Item novo deve entrar na proxima derivacao da parcial."""
     from app.models.dado_sensivel import DadoSensivel
 
     db = seed["db"]
@@ -142,5 +139,45 @@ def test_mudanca_nos_itens_invalida_o_cache(client, seed, doc_nivel_supervisor):
 
     resposta = _parcial(client, seed, doc_id)
     assert resposta.status_code == 200
-    # Item a mais -> chave diferente -> geracao nova (cache nao vaza).
+    # Item a mais -> derivacao nova; as caixas anteriores nao sao reutilizadas.
     assert scanner.chamadas_parcial == 2
+    assert sum(len(v) for v in scanner.itens_para_cobrir.values()) == 2
+
+
+
+def test_parcial_ignora_cache_legado_e_preserva_arquivo(client, seed, doc_nivel_supervisor, tmp_path):
+    from app.models.dado_sensivel import DadoSensivel
+    from app.models.documentos import Documento
+    from app.routes.documentos import chave_dos_itens
+
+    scanner, doc_id = doc_nivel_supervisor
+    doc = seed["db"].get(Documento, doc_id)
+    item = seed["db"].query(DadoSensivel).filter_by(doc_id=doc_id).one()
+    caixas = {item.pagina: [(item.coordenadas, item.espaco_coordenadas)]}
+    cache = tmp_path / "censurados" / f"{doc.hash_documento}_parcial_nivel1_{chave_dos_itens(caixas)}.pdf"
+    cache.write_bytes(PDF_PADRAO)  # arquivo legado inseguro, nunca ler como parcial
+    resp = _parcial(client, seed, doc_id)
+    assert resp.status_code == 200
+    assert resp.content != PDF_PADRAO
+    assert scanner.chamadas_parcial == 1
+    assert cache.read_bytes() == PDF_PADRAO
+
+
+def test_parcial_invalida_recusada_mas_censurado_legado_preservado(
+    client, seed, doc_nivel_supervisor, monkeypatch
+):
+    from scanner.scanner import NenhumaMascaraAplicavel
+
+    scanner, doc_id = doc_nivel_supervisor
+
+    def falha(*a, **kw):
+        raise NenhumaMascaraAplicavel("mapping failed")
+
+    monkeypatch.setattr(scanner, "gerar_pdf_parcial", falha)
+    resp = _parcial(client, seed, doc_id)
+    assert resp.status_code == 409
+    assert resp.headers["content-type"].startswith("application/json")
+    assert resp.content != CONTEUDO_CENSURADO
+    censurado = client.get(f"/documentos/censurados/{doc_id}/arquivo", headers=_auth(seed["usuario"]))
+    assert censurado.status_code == 200
+    assert censurado.content == CONTEUDO_CENSURADO

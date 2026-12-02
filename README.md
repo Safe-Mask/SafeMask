@@ -125,7 +125,7 @@ SafeMask/
 
 ## Escopo da entrega e Gemini
 
-**Estado da revisão (main `4f50bd1`, 01/12/2026):** o scanner existente usa padrões
+**Estado da revisão (main `ff83ca1`, 02/12/2026):** o scanner existente usa padrões
 (regex), validadores e OCR Tesseract em português; NER local é opcional quando
 pesos e dependências estão instalados. O Compose padrão não inclui NER.
 O repositório não contém um cliente Gemini, SDK Gemini, rota de integração ou
@@ -141,10 +141,11 @@ páginas e remoção efetiva do conteúdo.
 Veja [decisão de uso seguro do Gemini](documentation/decisoes/uso-seguro-gemini.md)
 para critérios de aceite, limites e condição de uso real. Nunca envie dados
 pessoais, documentos de clientes, segredos ou arquivos reais para a demonstração.
-A criptografia em repouso (#132), integridade antes da entrega (#280),
-recuperação de fila (#282), interface de lote (#283), validação efetiva das
-tarjas incluindo Gemini (#284) e instalação com administrador único (#285)
-continuam pendências até validação.
+A recuperação de fila (#282), a interface de lote (#283) e a instalação
+empresarial opcional (#285) foram entregues e validadas na main `ff83ca1`: veja
+[relatório da entrega](documentation/validacao/entrega-2026-12-02.md).
+Criptografia em repouso (#132), integridade antes da entrega (#280) e o aceite
+completo da remoção de dados, incluindo Gemini (#284), ainda estão pendentes.
 
 ---
 
@@ -303,7 +304,7 @@ O arquivo é conferido pelo conteúdo antes de qualquer gravação (`backend/app
 
 ### Revisão das tarjas antes de salvar
 
-Depois de escolher o arquivo, a tela **Novo Upload** chama `POST /documentos/analisar`, que roda a mesma detecção do envio **sem gravar nada** e devolve os dados encontrados **mascarados** (só a forma e os 2 últimos caracteres; 4 no cartão). A pessoa desmarca o que não é dado pessoal e acrescenta trechos que a detecção não pegou, como um nome (até 20, de 3 a 120 caracteres, tipo `MANUAL`, nível 3). O envio (`POST /documentos/upload`, campos `ignorar` e `trechos_extras`) aplica os ajustes, e a trilha de auditoria ganha o evento `revisar_tarjas`, com o detalhe só de contagens. O envio em lote (`/documentos/upload/lote`) continua sem revisão.
+Depois de escolher o arquivo, a tela **Novo Upload** chama `POST /documentos/analisar`, que roda a mesma detecção do envio **sem gravar nada** e devolve os dados encontrados **mascarados** (só a forma e os 2 últimos caracteres; 4 no cartão; e-mail substituído integralmente por `**@**`, conforme RF-019). A pessoa desmarca o que não é dado pessoal e acrescenta trechos que a detecção não pegou, como um nome (até 20, de 3 a 120 caracteres, tipo `MANUAL`, nível 3). O envio (`POST /documentos/upload`, campos `ignorar` e `trechos_extras`) aplica os ajustes, e a trilha de auditoria ganha o evento `revisar_tarjas`, com o detalhe só de contagens. O envio em lote (`/documentos/upload/lote`) continua sem revisão.
 
 ### O que a detecção reconhece
 
