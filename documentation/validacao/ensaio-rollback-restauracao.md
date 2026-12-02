@@ -1,6 +1,7 @@
 # Ensaio de rollback, smoke test e restauração (#160, #161)
 
 **Data:** 01/12/2026 · **Referência:** main `0549447`.
+**Evidência posterior:** [ensaio com PostgreSQL 16.2 e rollback de código funcional](ensaio-postgresql-rollback-restauracao.md) amplia o aceite de #120 e #160; as conclusões abaixo descrevem o exercício SQLite original.
 **Escopo:** exercício de laboratório executado em três processos de
 teste e um restauro separado, somente SQLite e PDFs fictícios. Não é
 ensaio no servidor, Docker ou PostgreSQL, nem certificação de RPO/RTO.

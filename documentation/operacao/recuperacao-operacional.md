@@ -128,6 +128,8 @@ o mesmo para a origem. A limpeza de dados exige autorização explícita.
 - Cada verificação: passou, falhou ou não executada; evidência fictícia:
 - Pendências, ação corretiva e responsável:
 
-**Status desta revisão:** procedimento escrito; Docker, dump e restauração não
-executados. A conclusão do teste será necessária para #120. Rotina diária,
-alertas, retenção e alta disponibilidade continuam em issues próprias.
+**Status atualizado:** [ensaio de laboratório PostgreSQL 16.2](../validacao/ensaio-postgresql-rollback-restauracao.md)
+realizou dump, restauração de banco e arquivos em instância separada e
+verificou login, vínculos e PDFs, com evidência para #120. O roteiro
+Docker/PostgreSQL 15 acima não foi executado. Rotina diária, alertas,
+retenção e alta disponibilidade continuam em issues próprias.

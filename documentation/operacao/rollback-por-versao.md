@@ -87,4 +87,7 @@ Preencher versão candidata, versão restaurada, commit, horário e ambiente,
 quem autorizou, tipo de rollback, backup, resultado de cada teste e perda de
 dados observada. Registrar falhas e ações corretivas. A evidência do ensaio
 local está no [relatório de validação](../validacao/ensaio-rollback-restauracao.md).
-O exercício operacional permanece pendente; o runbook não garante disponibilidade.
+O [ensaio posterior com PostgreSQL 16.2](../validacao/ensaio-postgresql-rollback-restauracao.md)
+registra a troca entre duas revisões funcionalmente diferentes e o retorno
+com os smoke tests da API aprovados (#160, Caso A). O exercício operacional
+com Compose e servidor permanece pendente; o runbook não garante disponibilidade.
