@@ -1,7 +1,8 @@
 # Definição do esquema JSON de logs (#146)
 
-**Referência:** main `4f50bd1`, 01/12/2026. **Status:** proposta de contrato para
-aprovação; nenhum logger, rota, banco ou configuração foi alterado nesta entrega.
+**Referência:** contrato proposto em main `4f50bd1`, 01/12/2026.
+**Implementação local:** integração do emissor da trilha de auditoria, sem
+ativação de coletor ou política de retenção em servidor.
 Relacionadas: #93, #114 (padronização), #151 (integração), #119 (retenção).
 
 ## Situação atual
@@ -11,21 +12,22 @@ A função `registrar` em `backend/app/core/audit.py` persiste eventos em
 ação, horário, IP, referências de documento/equipe/cargo/alvo, resultado e
 detalhe. As rotas de consulta e CSV aplicam as permissões de supervisor/líder
 nas suas equipes; o JSON atual de `GET /auditoria` é uma representação para a
-interface que inclui nomes. Os logs técnicos de Python ainda não usam um
-contrato JSON único.
+interface que inclui nomes. O canal `safemask.audit.json` agora emite este contrato exclusivamente para
+eventos da trilha e erros do próprio registro. Os demais logs técnicos
+(scanner, SQL, Uvicorn etc.) não foram convertidos neste escopo.
 
-O contrato abaixo descreve uma futura saída de logs estruturados, não o
-formato atual do endpoint. Não copiar indiscriminadamente nomes e títulos
+O contrato abaixo descreve a saída estruturada da trilha, não o
+formato do endpoint. Não copiar indiscriminadamente nomes e títulos
 da API para o log operacional. A trilha persistida continua sendo a fonte
 de auditoria; se sua gravação falhar, emitir evento técnico seguro.
 
-## Formato canônico proposto (v1)
+## Formato canônico (v1)
 
 Uma linha JSON UTF-8 por evento (JSON Lines); data UTC ISO 8601, código curto
 de evento, resultado e contexto por identificador. Campos ausentes de
 contexto usam `null`. Ações de auditoria devem vir das constantes
 `ACAO_*` do backend; ações técnicas de uma lista controlada, nunca texto
-de usuário. O código abaixo é o contrato para implementação posterior:
+de usuário. O código abaixo é o contrato para a integração:
 
 ```json
 {
@@ -114,8 +116,8 @@ de usuário. O código abaixo é o contrato para implementação posterior:
   Usar somente códigos controlados, não incluir exceptions/stack traces com
   dados sem sanitização.
 - O logger operacional não substitui controles de autorização nem auditoria.
-  Política de retenção e expurgo é decisão pendente; não configurar exclusão
-  automática sem aprovação e prova de recuperação.
+  A [retenção da trilha](retencao-da-auditoria.md) pertence à entrega anterior (#99);
+  trate a retenção de logs do processo separadamente.
 - Validar o formato `date-time` explicitamente no validador JSON Schema;
   sem essa opção, a verificação de datas pode ser apenas informativa.
   Os exemplos sintéticos foram aceitos e quatro entradas inválidas
@@ -126,7 +128,25 @@ de usuário. O código abaixo é o contrato para implementação posterior:
   inválido e campos extras. O campo `acao` também precisa de allowlist no
   emissor (o regex do schema não valida semântica).
 
-**Aceite documental:** contrato JSON Schema v1, exemplos, regra de mapeamento e
-requisitos de privacidade descritos. A implementação de emissão estruturada e
-teste de integração permanecem abertos. Não afirmar que o sistema já grava
-este JSON ou que a trilha tem retenção/imutabilidade comprovada.
+## Integração local (#151 / #114)
+
+`app.core.audit.registrar` mantém a escrita no banco, faz uma captura dos
+metadados públicos do evento antes da confirmação e emite uma única linha JSON
+somente depois do `commit` externo (inclusive quando chamado com `commit=False`
+ou dentro de um savepoint). Rollback ou encerramento da transação descarta
+os eventos pendentes. O canal dedicado não propaga a mensagem para o logger
+raiz; a saída padrão é stderr do processo. `duracao_ms` fica nulo, pois o
+helper não mede a duração real da operação. Falhas de login e bloqueios são
+classificadas como `negado`, mesmo quando o registro foi bem-sucedido.
+
+Falha no banco produz apenas um evento operacional de erro controlado, sem
+serializar a exceção. Falha no coletor não invalida uma operação já confirmada.
+A saída é best-effort: não é uma fila durável, não é uma segunda trilha de
+imutabilidade e não garante que uma queda entre commit e emissão não perca
+uma linha JSON. A trilha persistida é a referência.
+
+Verificação em banco fictício: `cd backend && python -m pytest -q tests/test_logs_estruturados.py`.
+Os testes capturam a linha real emitida, exercitam login HTTP, transações,
+rollback, savepoint, falha do banco/coletor, ações permitidas e ausência de
+conteúdos privados. A padronização de toda saída técnica e a configuração do
+coletor/rotação no ambiente operacional não fazem parte desta mudança.

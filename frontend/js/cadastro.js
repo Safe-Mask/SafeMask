@@ -156,6 +156,7 @@ document.getElementById('registerForm').addEventListener('submit', async (event)
     const nome = document.getElementById('cadastro-nome').value;
     const email = document.getElementById('cadastro-email').value;
     const senha = document.getElementById('cadastro-senha').value;
+    const convite = document.getElementById('cadastro-convite').value.trim();
     const emailInput = document.getElementById('cadastro-email');
     const senhaInput = document.getElementById('cadastro-senha');
 
@@ -182,7 +183,8 @@ document.getElementById('registerForm').addEventListener('submit', async (event)
         body: JSON.stringify({
             nome: nome,
             email: email,
-            senha_hash: senha
+            senha_hash: senha,
+            convite: convite || undefined
         })
     }).then(response => response.json());
 

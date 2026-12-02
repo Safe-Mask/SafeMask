@@ -161,6 +161,30 @@ def garantir_schema_documentos():
             )
 
 
+def garantir_schema_fila():
+    """Migração aditiva para a fila de instalações existentes."""
+    inspector = inspect(engine)
+    if "documentos" not in inspector.get_table_names():
+        return
+    colunas = {c["name"] for c in inspector.get_columns("documentos")}
+    if engine.dialect.name not in ("postgresql", "sqlite"):
+        return
+    guarda = "IF NOT EXISTS " if engine.dialect.name == "postgresql" else ""
+    novas = {"fila_lote": "BOOLEAN NOT NULL DEFAULT false", "erro_processamento": "VARCHAR(50)"}
+    with engine.begin() as conn:
+        for nome, tipo in novas.items():
+            if nome not in colunas:
+                conn.execute(text(f"ALTER TABLE documentos ADD COLUMN {guarda}{nome} {tipo}"))
+        # Preserva a classificação dos lotes anteriores à nova coluna antes
+        # que o expurgo da trilha (já na main) possa remover seus eventos.
+        if "log_auditoria" in inspector.get_table_names():
+            conn.execute(text(
+                "UPDATE documentos SET fila_lote = TRUE WHERE fila_lote = FALSE AND EXISTS ("
+                "SELECT 1 FROM log_auditoria WHERE log_auditoria.doc_id = documentos.doc_id "
+                "AND log_auditoria.acao = 'upload_documento' AND log_auditoria.detalhe = 'lote_aguardando')"
+            ))
+
+
 def _ddl_adicionar_organizacao(dialecto: str) -> dict[str, str]:
     """DDL de `ALTER TABLE` por tabela, ajustado ao dialeto.
 
@@ -291,7 +315,7 @@ def _preencher_organizacoes_pendentes():
     """Backfill das linhas sem organizacao, uma vez, em qualquer boot."""
     # Import local: `app.core.tenancy` importa os models, que importam este
     # modulo. Dentro da funcao o `app.database` ja esta carregado.
-    from app.core.tenancy import ORGANIZACAO_LEGADA_NOME
+    from app.core.tenancy import EMAIL_SENTINEL_LOGIN, ORGANIZACAO_LEGADA_NOME
     from app.models.equipe import Equipe
     from app.models.organizacao import Organizacao
     from app.models.usuario import Usuario
@@ -300,7 +324,7 @@ def _preencher_organizacoes_pendentes():
     db = Session()
     try:
         pendentes = (
-            db.query(Usuario).filter(Usuario.organizacao_id.is_(None)).count()
+            db.query(Usuario).filter(Usuario.organizacao_id.is_(None), Usuario.email != EMAIL_SENTINEL_LOGIN).count()
             + db.query(Equipe).filter(Equipe.organizacao_id.is_(None)).count()
         )
         if pendentes == 0:
@@ -319,7 +343,7 @@ def _preencher_organizacoes_pendentes():
 
         atualizadas = (
             db.query(Usuario)
-            .filter(Usuario.organizacao_id.is_(None))
+            .filter(Usuario.organizacao_id.is_(None), Usuario.email != EMAIL_SENTINEL_LOGIN)
             .update(
                 {Usuario.organizacao_id: legada.organizacao_id},
                 synchronize_session=False,
@@ -348,3 +372,19 @@ def _preencher_organizacoes_pendentes():
 
 if __name__ == "__main__":
     criar_tabelas()
+
+
+def garantir_schema_retencao(bind=None):
+    """008: estado recuperável, prazo e fingerprint de continuidade; sem backfill."""
+    bind = bind if bind is not None else engine
+    inspector = inspect(bind)
+    if "documentos" not in inspector.get_table_names():
+        return
+    colunas = {c["name"] for c in inspector.get_columns("documentos")}
+    with bind.begin() as conn:
+        for nome, tipo in (("excluido_em", "TIMESTAMP"), ("expurgo_em", "TIMESTAMP"),
+                           ("hash_versao_lixeira", "VARCHAR(64)")):
+            if nome not in colunas:
+                condicao = "IF NOT EXISTS " if bind.dialect.name == "postgresql" else ""
+                conn.execute(text(f"ALTER TABLE documentos ADD COLUMN {condicao}{nome} {tipo}"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_documentos_lixeira ON documentos(ativo, expurgo_em)"))

@@ -55,6 +55,18 @@
                         <button type="submit" class="ghost-button" id="memberAddButton">Adicionar</button>
                     </form>
                     <p class="member-feedback" id="memberFeedback" role="status" hidden></p>
+                    <form class="member-add-form" id="inviteForm" hidden>
+                        <label class="sr-only" for="inviteEmail">E-mail da pessoa convidada</label>
+                        <input type="email" id="inviteEmail" placeholder="E-mail da pessoa convidada" required>
+                        <button type="submit" class="ghost-button" id="inviteButton">Gerar convite</button>
+                    </form>
+                    <div id="inviteOutput" hidden>
+                        <p>Convite pessoal válido por 24 horas. Envie somente à pessoa convidada por canal seguro. Ela deve colar o código na tela de cadastro.</p>
+                        <label for="inviteToken">Código do convite (não compartilhe publicamente)</label>
+                        <textarea id="inviteToken" rows="3" readonly autocomplete="off" spellcheck="false"></textarea>
+                        <button type="button" class="ghost-button" id="inviteClear">Ocultar código</button>
+                    </div>
+                    <p class="member-feedback" id="inviteFeedback" role="status" hidden></p>
                     <ul class="member-list detail-member-list" id="detailMemberList">
                         <li class="empty-state">
                             <strong>Carregando membros</strong>
@@ -112,7 +124,7 @@
     <script src="../../js/app-shell.js"></script>
     <script src="../../js/config.js"></script>
     <script src="../../js/avisos.js"></script>
-    <script src="../../js/equipes/detalhe.js?v=2"></script>
+    <script src="../../js/equipes/detalhe.js?v=3"></script>
     <script src="../../js/brand.js"></script>
 </body>
 </html>

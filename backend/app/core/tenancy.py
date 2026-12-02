@@ -19,6 +19,8 @@ from app.models.usuario import Usuario
 # numa unica organizacao preserva o comportamento atual: nenhuma equipe ja
 # existente passa a sumir do menu do seu usuario.
 ORGANIZACAO_LEGADA_NOME = "SafeMask (dados anteriores)"
+# Conta técnica de auditoria sem tenant.
+EMAIL_SENTINEL_LOGIN = "__login_desconhecido__@safemask.invalid"
 
 
 def criar(db: Session, nome: str, *, commit: bool = False) -> Organizacao:

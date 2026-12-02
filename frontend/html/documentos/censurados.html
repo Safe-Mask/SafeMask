@@ -30,6 +30,14 @@
 
             <p class="page-feedback" id="pageFeedback" role="status" hidden></p>
 
+            <details class="panel panel-sig" id="trashPanel" hidden>
+                <summary>Lixeira de documentos</summary>
+                <p>Somente líderes podem restaurar os documentos de suas equipes antes do prazo.</p>
+                <button type="button" class="ghost-button" id="trashRefreshBtn">Atualizar lixeira</button>
+                <p id="trashEmpty" role="status">Nenhum documento na lixeira.</p>
+                <div id="trashList" class="docs-list"></div>
+            </details>
+
             <section class="censored-layout">
                 <article class="panel panel-sig docs-list-panel reveal">
                     <div class="panel-header">
@@ -111,7 +119,7 @@
     <script src="../../js/app-shell.js"></script>
     <script src="../../js/config.js?v=2"></script>
     <script src="../../js/avisos.js"></script>
-    <script src="../../js/documentos/censurados.js?v=4"></script>
+    <script src="../../js/documentos/censurados.js?v=5"></script>
     <script src="../../js/brand.js?v=2"></script>
 </body>
 </html>

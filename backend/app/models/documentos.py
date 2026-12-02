@@ -19,8 +19,14 @@ class Documento(Base):
     criado_em = Column(TIMESTAMP, server_default=func.now())
     caminho_storage = Column(String(500), nullable=False)
     ativo = Column(Boolean, nullable=False, default=True, server_default="true")
+    excluido_em = Column(TIMESTAMP, nullable=True)
+    expurgo_em = Column(TIMESTAMP, nullable=True)
+    hash_versao_lixeira = Column(String(64), nullable=True)
     status_processamento = Column(String(50), nullable=False)
     cpf_censurados = Column(Integer, nullable=False, default=0, server_default="0")
+    # Identifica tarefas persistidas e erros sem conteúdo sensível.
+    fila_lote = Column(Boolean, nullable=False, default=False, server_default="false")
+    erro_processamento = Column(String(50), nullable=True)
 
     usuario_equipe = relationship("UsuarioEquipe", back_populates="documentos")
     dados_sensiveis = relationship("DadoSensivel", back_populates="documento", cascade="all, delete-orphan")

@@ -95,3 +95,70 @@ def test_confirmacao_de_exclusao_e_do_site(pagina, ambiente):
     assert page.locator(".sm-confirmacao").count() == 0
     page.reload()
     page.wait_for_selector(f".doc-card[data-doc-id='{doc_id}']")
+
+
+def test_lote_mostra_resultado_individual_e_link(pagina, ambiente):
+    page = pagina
+    _entrar(page, ambiente, "lider")
+    page.goto(f"{ambiente.telas_url}/frontend/html/documentos/censurar.html")
+    pdf = gerar_pdf_texto(["Contrato de teste para processamento em lote", "CPF 529.982.247-25"])
+    page.set_input_files("#batchUploadInput", [
+        {"name": "primeiro.pdf", "mimeType": "application/pdf", "buffer": pdf},
+        {"name": "invalido.pdf", "mimeType": "application/pdf", "buffer": b"nao-e-pdf"},
+        {"name": "segundo.pdf", "mimeType": "application/pdf", "buffer": pdf},
+    ])
+    page.select_option("#batchTeamSelect", str(ambiente.team_id))
+    page.click("#batchSendBtn")
+    page.wait_for_selector("#batchResults li:has-text('invalido.pdf'):has-text('Recusado')")
+    page.wait_for_selector("#batchResults li:has-text('primeiro.pdf'):has-text('Concluído')", timeout=60000)
+    page.wait_for_selector("#batchResults li:has-text('segundo.pdf'):has-text('Concluído')", timeout=60000)
+    assert page.locator("#batchResults a[href^='censurados.html?doc_id=']").count() == 2
+
+
+def test_dashboard_filtra_e_exporta_relatorios_reais(pagina, ambiente):
+    from datetime import UTC, datetime
+
+    page = pagina
+    _entrar(page, ambiente, "lider")
+    titulo = "Contrato relatorio ficticio"
+    _enviar_documento(page, ambiente, titulo)
+    page.goto(f"{ambiente.telas_url}/frontend/html/dashboard.html")
+    dia = datetime.now(UTC).date().isoformat()
+    page.locator(f"#dashboardTeam option[value='{ambiente.team_id}']").wait_for(state="attached")
+    page.select_option("#dashboardTeam", str(ambiente.team_id))
+    page.fill("#dashboardFrom", dia)
+    page.fill("#dashboardTo", dia)
+    with page.expect_response(lambda r: "/dashboard/overview?" in r.url and r.status == 200):
+        page.locator("#dashboardFilters button[type=submit]").click()
+    page.locator("#chartEvolucaoEquipe", has_text=EQUIPE).wait_for()
+    page.locator("#docList", has_text=titulo).wait_for()
+    for botao, sufixo in (("#dashboardCsv", ".csv"), ("#dashboardPdf", ".pdf")):
+        with page.expect_download() as download:
+            page.click(botao)
+        arquivo = download.value
+        assert arquivo.suggested_filename.endswith(sufixo)
+        assert arquivo.path().stat().st_size > 0
+
+
+def test_lixeira_opcional_e_restauracao_no_navegador(pagina, tmp_path):
+    from tests_interface.servidores import Ambiente
+
+    amb = Ambiente(tmp_path)
+    amb.env["SAFEMASK_RETENCAO_DOCUMENTOS_DIAS"] = "7"
+    amb.iniciar()
+    try:
+        _entrar(pagina, amb, "lider")
+        titulo = "Documento ficticio para lixeira"
+        doc_id = _enviar_documento(pagina, amb, titulo)
+        pagina.wait_for_selector("#deleteDocBtn:has-text('Mover para lixeira')")
+        pagina.click("#deleteDocBtn")
+        pagina.locator(".sm-confirmacao__janela").get_by_role("button", name="Mover para lixeira").click()
+        pagina.locator(f".doc-card[data-doc-id='{doc_id}']").wait_for(state="detached")
+        pagina.locator("#trashPanel summary").click()
+        item = pagina.locator("#trashList article", has_text=titulo)
+        item.get_by_role("button", name="Restaurar").click()
+        pagina.locator(".sm-confirmacao__janela").get_by_role("button", name="Restaurar").click()
+        pagina.locator(f".doc-card[data-doc-id='{doc_id}']").wait_for()
+        item.wait_for(state="detached")
+    finally:
+        amb.encerrar()

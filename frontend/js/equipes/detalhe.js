@@ -16,6 +16,12 @@ const memberAddForm = document.getElementById('memberAddForm');
 const memberEmailInput = document.getElementById('memberEmailInput');
 const memberAddButton = document.getElementById('memberAddButton');
 const memberFeedback = document.getElementById('memberFeedback');
+const inviteForm = document.getElementById('inviteForm');
+const inviteEmail = document.getElementById('inviteEmail');
+const inviteButton = document.getElementById('inviteButton');
+const inviteOutput = document.getElementById('inviteOutput');
+const inviteToken = document.getElementById('inviteToken');
+const inviteFeedback = document.getElementById('inviteFeedback');
 const policyPanel = document.getElementById('policyPanel');
 const policyForm = document.getElementById('policyForm');
 const policyRows = document.getElementById('policyRows');
@@ -91,8 +97,15 @@ function getTeamId() {
     return Number.isFinite(teamId) ? teamId : null;
 }
 
+function limparConvite() {
+    inviteToken.value = '';
+    inviteOutput.hidden = true;
+}
+
 function renderTeam(team) {
+    limparConvite();
     if (!team) {
+        inviteForm.hidden = true;
         teamNameHeader.textContent = 'Equipe nao encontrada';
         teamSubtitle.textContent = 'Nao foi possivel carregar a equipe solicitada';
         detailTeamName.textContent = 'Equipe nao encontrada';
@@ -118,6 +131,7 @@ function renderTeam(team) {
 
     teamNameHeader.textContent = team.nome;
     memberAddForm.hidden = !team.pode_gerenciar_membros;
+    inviteForm.hidden = !(team.convites_habilitados && team.pode_gerenciar_membros);
     // Abre o upload com esta equipe ja marcada.
     teamUploadLink.href = `../documentos/censurar.html?equipe=${encodeURIComponent(team.team_id)}`;
     teamUploadLink.hidden = false;
@@ -290,6 +304,41 @@ memberAddForm.addEventListener('submit', async (event) => {
         showMemberFeedback(error.message, true);
     } finally {
         memberAddButton.disabled = false;
+    }
+});
+
+document.getElementById('inviteClear').addEventListener('click', limparConvite);
+inviteForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    limparConvite();
+    inviteButton.disabled = true;
+    inviteFeedback.hidden = true;
+    try {
+        const response = await fetch(`${API_BASE}/${getTeamId()}/convites`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${localStorage.getItem('token')}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: inviteEmail.value.trim() }),
+        });
+        if (response.status === 401) {
+            localStorage.removeItem('token');
+            window.location.href = '../auth/login.html';
+            return;
+        }
+        const dados = await response.json().catch(() => ({}));
+        if (!response.ok || !dados.convite) {
+            throw new Error(typeof dados.detail === 'string' ? dados.detail : 'Não foi possível gerar o convite.');
+        }
+        // Apenas temporariamente na caixa: nunca na URL, log ou storage.
+        inviteToken.value = dados.convite;
+        inviteOutput.hidden = false;
+        inviteToken.select();
+        inviteEmail.value = '';
+    } catch (error) {
+        inviteFeedback.textContent = error.message;
+        inviteFeedback.classList.add('erro');
+        inviteFeedback.hidden = false;
+    } finally {
+        inviteButton.disabled = false;
     }
 });
 

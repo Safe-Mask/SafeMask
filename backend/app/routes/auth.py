@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from app.core import tenancy
+from app.core import empresa, tenancy
 from app.core.audit import (
     ACAO_CADASTRO,
     ACAO_LOGIN,
@@ -41,7 +41,7 @@ router = APIRouter(prefix="/auth", tags=["Autenticação"])
 # o ataque distribuido, a outra o alvo concentrado.
 # E-mail da conta que absorve tentativas de login sem cadastro,
 # porque `log_auditoria.user_id` nao aceita nulo.
-_EMAIL_SENTINEL = "__login_desconhecido__@safemask.invalid"
+_EMAIL_SENTINEL = tenancy.EMAIL_SENTINEL_LOGIN
 
 MAX_TENTATIVAS_LOGIN = 5
 JANELA_TENTATIVAS_MINUTOS = 15
@@ -153,6 +153,16 @@ def identidade(db: Session, usuario: Usuario) -> dict:
     }
 
 
+def _usuario_autenticavel(db: Session, email: str) -> Usuario | None:
+    consulta = db.query(Usuario).filter(Usuario.email != _EMAIL_SENTINEL)
+    organizacao_id = empresa.organizacao_da_instalacao(db)
+    if organizacao_id is not None:
+        consulta = consulta.filter(Usuario.organizacao_id == organizacao_id, func.lower(Usuario.email) == email.lower())
+    else:
+        consulta = consulta.filter(Usuario.email == email)
+    return consulta.first()
+
+
 # Rota para verificar o login do usuário
 @router.post("/login", response_model=dict)
 async def login(
@@ -160,7 +170,7 @@ async def login(
     credenciais: UsuarioLogin,
     db: Session = Depends(get_db),
 ):
-    usuario = db.query(Usuario).filter(Usuario.email == credenciais.email).first()
+    usuario = _usuario_autenticavel(db, str(credenciais.email))
 
     # Sem este, um e-mail inexistente responderia ~100ms mais rapido que um
     # existente: o bcrypt so roda no segundo caso, e a diferenca de tempo
@@ -182,7 +192,7 @@ async def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if _excedeu_tentativas(db, request, credenciais.email):
+    if _excedeu_tentativas(db, request, usuario.email):
         registrar(db, request, usuario.user_id, ACAO_LOGIN_BLOQUEADO)
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -219,6 +229,21 @@ async def cadastrar(
     usuario: UsuarioCreate,
     db: Session = Depends(get_db),
 ):
+    organizacao_empresa = empresa.organizacao_da_instalacao(db)
+    if organizacao_empresa is not None:
+        db_usuario, team_id = empresa.cadastrar_convidado(
+            db, organizacao_empresa, nome=usuario.nome, email=str(usuario.email),
+            senha=usuario.senha_hash, convite=usuario.convite,
+        )
+        registrar(db, request, db_usuario.user_id, ACAO_CADASTRO, team_id=team_id)
+        token = criar_token_jwt({"sub": db_usuario.email, "nome": db_usuario.nome, "tv": 0})
+        return {
+            "mensagem": "Usuário da empresa criado com sucesso.",
+            "id": db_usuario.user_id, "access_token": token, "token_type": "bearer",
+            "user": identidade(db, db_usuario),
+        }
+    if usuario.convite is not None:
+        raise HTTPException(status_code=403, detail="Convite empresarial indisponível nesta instalação.")
     if db.query(Usuario).filter(Usuario.email == usuario.email).first():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -297,7 +322,7 @@ async def recuperar_senha(
     A resposta e sempre a mesma, exista o email ou nao: responder 404 para um
     cadastro desconhecido permitiria enumerar quem usa o sistema.
     """
-    usuario = db.query(Usuario).filter(Usuario.email == dados.email).first()
+    usuario = _usuario_autenticavel(db, str(dados.email))
 
     if not usuario:
         return {
@@ -352,7 +377,7 @@ async def reset_senha(request: Request, payload: ResetSenhaRequest, db: Session 
         if not email:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='Token inválido.')
 
-        usuario = db.query(Usuario).filter(Usuario.email == email).first()
+        usuario = _usuario_autenticavel(db, email)
         if not usuario:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Usuário não encontrado.')
 

@@ -204,3 +204,251 @@ def test_falha_no_scan_marca_o_doc_como_erro(client, seed, scanner_registrado, m
     db.expire_all()
     assert db.get(Documento, doc_id).status_processamento == "ERRO"
     scanner.scan_and_save = original
+
+
+def test_recupera_fila_pendente_e_interrompida_sem_duplicar(client, seed, scanner_registrado, monkeypatch):
+    from app.core import fila
+    from app.routes import documentos as rotas
+
+    scanner = scanner_registrado([])
+    fila.definir_agendador(lambda *args: None)
+    resposta = _lote(client, seed, [
+        ("files", ("pendente.pdf", CONTEUDO_PDF, "application/pdf")),
+        ("files", ("interrompido.pdf", CONTEUDO_PDF, "application/pdf")),
+    ], monkeypatch)
+    assert resposta.status_code == 202
+    ids = [i["doc_id"] for i in resposta.json()["itens"]]
+    db = seed["db"]
+    db.get(Documento, ids[1]).status_processamento = "PROCESSANDO"
+    db.commit()
+    fila.definir_agendador(lambda funcao, *args: funcao(*args))
+    rotas.recuperar_fila()
+    rotas.recuperar_fila()
+    db.expire_all()
+    assert scanner.chamadas == 2
+    assert db.query(Documento).count() == 2
+    assert all(db.get(Documento, i).status_processamento == "CONCLUIDO" for i in ids)
+
+
+def test_status_individual_e_reprocessamento_seguro(client, seed, scanner_registrado, monkeypatch):
+    from app.routes import documentos as rotas
+
+    scanner = scanner_registrado([])
+    original = scanner.scan_and_save
+
+    def falhar(*args, **kwargs):
+        raise RuntimeError("erro OCR com detalhes internos")
+
+    monkeypatch.setattr(scanner, "scan_and_save", falhar)
+    resposta = _lote(client, seed, [("files", ("com-falha.pdf", CONTEUDO_PDF, "application/pdf"))], monkeypatch)
+    doc_id = resposta.json()["itens"][0]["doc_id"]
+    params = [("doc_ids", doc_id)]
+    status = client.get("/documentos/fila/status", params=params, headers=_auth(seed["usuario"]))
+    assert status.status_code == 200
+    item = status.json()["itens"][0]
+    assert item["status"] == "ERRO"
+    assert item["motivo"] and "detalhes internos" not in item["motivo"]
+    assert item["pode_reprocessar"] is True
+    negado = client.get("/documentos/fila/status", params=params, headers=_auth(seed["usuario_globex"]))
+    assert negado.json()["itens"][0]["status"] == "INDISPONIVEL"
+    url = f"/documentos/fila/{doc_id}/reprocessar"
+    assert client.post(url, headers=_auth(seed["usuario_globex"])).status_code == 404
+    arquivo = next(rotas.ORIGINAIS_DIR.iterdir())
+    arquivo.write_bytes(b"adulterado")
+    assert client.post(url, headers=_auth(seed["usuario"])).status_code == 409
+    arquivo.write_bytes(CONTEUDO_PDF)
+    monkeypatch.setattr(scanner, "scan_and_save", original)
+    assert client.post(url, headers=_auth(seed["usuario"])).status_code == 202
+    db = seed["db"]
+    db.expire_all()
+    assert db.query(Documento).count() == 1
+    assert db.get(Documento, doc_id).status_processamento == "CONCLUIDO"
+    assert client.post(url, headers=_auth(seed["usuario"])).status_code == 409
+    concluido = client.get("/documentos/fila/status", params=params, headers=_auth(seed["usuario"])).json()["itens"][0]
+    assert concluido["status"] == "CONCLUIDO"
+    assert concluido["motivo"] is None
+
+
+def test_lifespan_reagenda_automaticamente_lote_persistido(client, seed, scanner_registrado, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.core import fila
+    from app.main import app
+
+    scanner_registrado([])
+    fila.definir_agendador(lambda *args: None)
+    resposta = _lote(client, seed, [("files", ("reinicio.pdf", CONTEUDO_PDF, "application/pdf"))], monkeypatch)
+    doc_id = resposta.json()["itens"][0]["doc_id"]
+    fila.definir_agendador(lambda funcao, *args: funcao(*args))
+    with TestClient(app) as reiniciado:
+        status = reiniciado.get("/documentos/fila/status", params=[("doc_ids", doc_id)], headers=_auth(seed["usuario"]))
+        assert status.json()["itens"][0]["status"] == "CONCLUIDO"
+    seed["db"].expire_all()
+    assert seed["db"].query(Documento).count() == 1
+
+
+def test_recuperacao_nao_duplica_scan_que_ainda_esta_do_outro_worker(client, seed, scanner_registrado, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.core import fila
+    from app.routes import documentos as rotas
+
+    scanner = scanner_registrado([])
+    original = scanner.scan_and_save
+    iniciou = Event()
+    terminar = Event()
+
+    def scan_em_andamento(*args, **kwargs):
+        iniciou.set()
+        assert terminar.wait(timeout=5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(scanner, "scan_and_save", scan_em_andamento)
+    fila.definir_agendador(lambda *args: None)
+    resposta = _lote(client, seed, [("files", ("concorrente.pdf", CONTEUDO_PDF, "application/pdf"))], monkeypatch)
+    doc_id = resposta.json()["itens"][0]["doc_id"]
+    fila.definir_agendador(lambda funcao, *args: funcao(*args))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        futuro = executor.submit(rotas.processar_upload_da_fila, doc_id)
+        try:
+            assert iniciou.wait(timeout=5)
+            rotas.recuperar_fila()
+        finally:
+            terminar.set()
+        futuro.result(timeout=5)
+    assert scanner.chamadas == 1
+    seed["db"].expire_all()
+    assert seed["db"].query(Documento).count() == 1
+    assert seed["db"].get(Documento, doc_id).status_processamento == "CONCLUIDO"
+
+
+def test_schema_da_fila_e_idempotente_e_preserva_registro_legado(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    from app import database
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'legado.db'}")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE documentos (doc_id INTEGER PRIMARY KEY)"))
+        conn.execute(text("INSERT INTO documentos (doc_id) VALUES (42)"))
+    monkeypatch.setattr(database, "engine", engine)
+    database.garantir_schema_fila()
+    database.garantir_schema_fila()
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT doc_id, fila_lote, erro_processamento FROM documentos")).all() == [(42, 0, None)]
+    engine.dispose()
+
+
+def test_recuperacao_so_reagenda_lote_com_evidencia(client, seed, documento, scanner_registrado, monkeypatch):
+    from app.core import fila
+    from app.routes import documentos as rotas
+
+    scanner = scanner_registrado([])
+    fila.definir_agendador(lambda *args: None)
+    resposta = _lote(client, seed, [("files", ("lote-legado.pdf", CONTEUDO_PDF, "application/pdf"))], monkeypatch)
+    doc_id = resposta.json()["itens"][0]["doc_id"]
+    db = seed["db"]
+    legado = db.get(Documento, doc_id)
+    legado.fila_lote = False  # lote anterior à migração, com evento lote_aguardando
+    legado.status_processamento = "PROCESSANDO"
+    suspeitos = [documento(seed["user_team_a"], hash_documento=legado.hash_documento,
+                           status_processamento=estado, fila_lote=False)
+                 for estado in ("AGUARDANDO", "PROCESSANDO")]
+    db.add_all(suspeitos)
+    db.commit()
+    ids_suspeitos = [d.doc_id for d in suspeitos]
+    fila.definir_agendador(lambda f, *args: f(*args))
+    rotas.recuperar_fila()
+    for id_suspeito in ids_suspeitos:
+        rotas.processar_upload_da_fila(id_suspeito, True)
+    db.expire_all()
+    assert scanner.chamadas == 1
+    assert db.get(Documento, doc_id).status_processamento == "CONCLUIDO"
+    assert [db.get(Documento, i).status_processamento for i in ids_suspeitos] == ["AGUARDANDO", "PROCESSANDO"]
+    estados = client.get("/documentos/fila/status", params=[("doc_ids", i) for i in ids_suspeitos], headers=_auth(seed["usuario"]))
+    assert all(item["status"] == "INDISPONIVEL" for item in estados.json()["itens"])
+
+
+def test_lotes_de_mesmo_hash_preservam_revisao_legada_e_saida_por_documento(client, seed, documento, scanner_registrado, monkeypatch):
+    import hashlib
+    from pathlib import Path
+
+    from app.routes import documentos as rotas
+
+    scanner = scanner_registrado([])
+    scan = scanner.scan_and_save
+
+    def _scan(*args, **kwargs):
+        resultado = scan(*args, **kwargs)
+        Path(kwargs["documento"].caminho_storage).write_bytes(f"%PDF-versao-equipe-{kwargs['user_team_id']}".encode())
+        return resultado
+
+    monkeypatch.setattr(scanner, "scan_and_save", _scan)
+    digest = hashlib.sha256(CONTEUDO_PDF).hexdigest()
+    legado = rotas.CENSURADOS_DIR / f"{digest}_tarjado.pdf"
+    legado.write_bytes(b"%PDF-revisao-legada")
+    db = seed["db"]
+    doc_legado = documento(seed["user_team_a"], hash_documento=digest, caminho_storage=str(legado))
+    db.add(doc_legado)
+    db.commit()
+    id_legado = doc_legado.doc_id
+    ids = []
+    for equipe in (seed["equipe_a"], seed["equipe_b"]):
+        resposta = _lote(client, seed, [("files", ("mesmo.pdf", CONTEUDO_PDF, "application/pdf"))], monkeypatch, team_id=equipe.team_id)
+        assert resposta.status_code == 202
+        ids.append(resposta.json()["itens"][0]["doc_id"])
+    db.expire_all()
+    docs = [db.get(Documento, i) for i in ids]
+    assert len({d.caminho_storage for d in docs}) == 2
+    assert all(Path(d.caminho_storage) != legado for d in docs)
+    assert legado.read_bytes() == b"%PDF-revisao-legada"
+    for d in docs:
+        resp = client.get(f"/documentos/censurados/{d.doc_id}/arquivo", headers=_auth(seed["usuario"]))
+        assert resp.status_code == 200
+        assert resp.content == f"%PDF-versao-equipe-{d.user_team_id}".encode()
+    Path(docs[0].caminho_storage).unlink()
+    assert client.get(f"/documentos/censurados/{ids[0]}/arquivo", headers=_auth(seed["usuario"])).status_code == 404
+    legado.unlink()
+    assert client.get(f"/documentos/censurados/{id_legado}/arquivo", headers=_auth(seed["usuario"])).status_code == 404
+
+
+def test_lote_pendente_ou_erro_nao_entrega_versao_derivada(client, seed, scanner_registrado, monkeypatch):
+    import hashlib
+
+    from app.core import fila
+    from app.routes import documentos as rotas
+
+    scanner_registrado([])
+    fila.definir_agendador(lambda *args: None)
+    resposta = _lote(client, seed, [("files", ("aguarda.pdf", CONTEUDO_PDF, "application/pdf"))], monkeypatch)
+    doc_id = resposta.json()["itens"][0]["doc_id"]
+    digest = hashlib.sha256(CONTEUDO_PDF).hexdigest()
+    (rotas.CENSURADOS_DIR / f"{digest}_tarjado.pdf").write_bytes(b"%PDF-outra-revisao")
+    db = seed["db"]
+    for estado in ("AGUARDANDO", "PROCESSANDO", "ERRO"):
+        db.get(Documento, doc_id).status_processamento = estado
+        db.commit()
+        assert client.get(f"/documentos/censurados/{doc_id}/arquivo", headers=_auth(seed["usuario"])).status_code in (404, 409)
+        assert client.get(f"/documentos/{doc_id}/parcial", headers=_auth(seed["usuario"])).status_code in (404, 409)
+
+
+def test_migracao_fila_preserva_classificacao_quando_auditoria_expira(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    from app import database
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'fila-legada.db'}")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE documentos (doc_id INTEGER PRIMARY KEY)"))
+        conn.execute(text("INSERT INTO documentos (doc_id) VALUES (42), (43)"))
+        conn.execute(text("CREATE TABLE log_auditoria (doc_id INTEGER, acao TEXT, detalhe TEXT)"))
+        conn.execute(text("INSERT INTO log_auditoria VALUES (42, 'upload_documento', 'lote_aguardando'), (43, 'upload_documento', NULL)"))
+    monkeypatch.setattr(database, "engine", engine)
+    database.garantir_schema_fila()
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM log_auditoria"))
+    database.garantir_schema_fila()
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT doc_id, fila_lote FROM documentos ORDER BY doc_id")).all() == [(42, 1), (43, 0)]
+    engine.dispose()

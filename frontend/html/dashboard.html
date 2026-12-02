@@ -23,6 +23,20 @@
                     <p class="subtitle">Acompanhe equipes, uploads e indicadores de seguranca em tempo real.</p>
                 </section>
 
+                <section class="panel panel-sig reveal" aria-label="Filtros e relatórios">
+                    <form class="dashboard-filters" id="dashboardFilters">
+                        <label>Equipe <select id="dashboardTeam"><option value="">Todas as minhas equipes</option></select></label>
+                        <label>De (UTC) <input type="date" id="dashboardFrom"></label>
+                        <label>Até (UTC) <input type="date" id="dashboardTo"></label>
+                        <div class="dashboard-filter-actions">
+                            <button type="submit">Aplicar filtros</button>
+                            <button type="button" id="dashboardClear">Limpar</button>
+                            <button type="button" id="dashboardCsv" disabled>Exportar CSV</button>
+                            <button type="button" id="dashboardPdf" disabled>Relatório PDF</button>
+                        </div>
+                        <p id="dashboardFeedback" role="status" aria-live="polite">Para exportar, aplique as duas datas (até 24 meses).</p>
+                    </form>
+                </section>
                 <section class="grid-panels compliance-panels" aria-label="Indicadores de conformidade">
                     <article class="panel panel-sig chart-panel reveal">
                         <div class="panel-header">
@@ -50,11 +64,18 @@
                         <div class="panel-header">
                             <div>
                                 <span class="panel-kicker">Conformidade</span>
-                                <h3>Acessos negados (30 dias): <span id="negadosTotal">-</span></h3>
+                                <h3>Acessos negados (<span id="negadosJanela">30 dias</span>): <span id="negadosTotal">-</span></h3>
                             </div>
                             <a href="auditoria/historico.html" class="panel-action">Ver auditoria</a>
                         </div>
                         <div class="bar-chart" id="chartNegados" role="list">
+                            <p class="empty-message">Carregando...</p>
+                        </div>
+                    </article>
+                    <article class="panel panel-sig chart-panel reveal dashboard-evolution">
+                        <div class="panel-header"><div><span class="panel-kicker">Análise por equipe</span>
+                            <h3>Evolução mensal dos documentos e tarjas</h3></div></div>
+                        <div id="chartEvolucaoEquipe" class="bar-chart" role="region" aria-label="Evolução por equipe">
                             <p class="empty-message">Carregando...</p>
                         </div>
                     </article>
@@ -66,7 +87,7 @@
                                 <span class="panel-kicker">Visao Geral</span>
                                 <h3>Mapa Mental dos Documentos</h3>
                             </div>
-                            <a href="documentos/index.html" class="panel-action">Ver todos</a>
+                            <a href="documentos/censurados.html" class="panel-action">Ver todos</a>
                         </div>
                         <div class="mindmap" id="mindmapContainer"></div>
                     </article>
@@ -92,7 +113,7 @@
                                 <span class="panel-kicker">Documentos</span>
                                 <h3>Documentos Recentes</h3>
                             </div>
-                            <a href="#" class="panel-action">Abrir historico</a>
+                            <a href="documentos/censurados.html" class="panel-action">Abrir documentos</a>
                         </div>
                         <ul class="doc-list" id="docList">
                             <li>
@@ -105,6 +126,12 @@
                         </ul>
                     </article>
 
+                    <article class="panel panel-sig reveal">
+                        <div class="panel-header"><div><span class="panel-kicker">Prioridade de proteção</span>
+                            <h3>Documentos com nível alto ou máximo</h3></div></div>
+                        <p class="empty-message">Níveis 3 e 4 definidos no upload; não indicam processamento concluído nem risco estimado.</p>
+                        <ul class="doc-list" id="priorityList"><li>Carregando...</li></ul>
+                    </article>
                     <article class="panel panel-sig chart-panel reveal">
                         <div class="panel-header">
                             <div>
@@ -127,8 +154,7 @@
                         <div class="donut float-slow" id="processingDonut"></div>
                         <ul class="legend" id="processingLegend">
                             <li><span class="dot done"></span> Censurados: 0%</li>
-                            <li><span class="dot review"></span> Nivel alto: 0%</li>
-                            <li><span class="dot queue"></span> Demais docs: 0%</li>
+                            <li><span class="dot queue"></span> Demais estados: 0%</li>
                         </ul>
                     </article>
                 </section>

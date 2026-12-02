@@ -157,6 +157,8 @@ function renderDocumentDetails(documento) {
     detailOriginal.textContent = 'Guardado no servidor, aberto só pelo cargo';
     // Exclusao: so o lider da equipe dona; a API decide e devolve pode_excluir.
     deleteDocBtn.hidden = !documento.pode_excluir;
+    deleteDocBtn.disabled = documento.modo_exclusao === 'indisponivel';
+    deleteDocBtn.textContent = documento.modo_exclusao === 'lixeira' ? 'Mover para lixeira' : 'Excluir documento';
 
     clearPreviewUrl();
     detailPreviewFallback.hidden = false;
@@ -337,13 +339,17 @@ function mostrarAviso(mensagem, erro = false) {
 }
 
 async function excluirDocumento(documento) {
-    // Confirmacao explicita: a exclusao e definitiva e alcanca o original.
+    const lixeira = documento.modo_exclusao === 'lixeira';
+    if (!['lixeira', 'definitivo'].includes(documento.modo_exclusao)) {
+        mostrarAviso('Política de exclusão indisponível. Reabra os detalhes.', true);
+        return;
+    }
     const confirmado = await confirmar({
-        titulo: `Excluir "${documento.nome_original}"?`,
-        mensagem: `Da equipe ${documento.equipe?.nome || ''}: o documento, os dados sensíveis detectados e os arquivos `
-            + '(original e versão com tarja) serão apagados de forma definitiva. Cópias enviadas a outras '
-            + 'equipes continuam com elas. A exclusão fica registrada na auditoria. Esta ação não pode ser desfeita.',
-        confirmar: 'Excluir documento',
+        titulo: lixeira ? `Mover "${documento.nome_original}" para a lixeira?` : `Excluir "${documento.nome_original}"?`,
+        mensagem: lixeira
+            ? 'O documento deixará de aparecer nas listas e downloads desta equipe. Um líder poderá restaurá-lo até o prazo de retenção. Depois, a restauração ficará indisponível. Nenhuma remoção automática está ativa.'
+            : 'O documento, os dados sensíveis detectados e os arquivos serão removidos definitivamente desta equipe. Cópias de outras equipes são preservadas. A ação não pode ser desfeita.',
+        confirmar: lixeira ? 'Mover para lixeira' : 'Excluir documento',
         cancelar: 'Cancelar',
         perigo: true,
     });
@@ -354,7 +360,7 @@ async function excluirDocumento(documento) {
     const token = localStorage.getItem('token');
     deleteDocBtn.disabled = true;
     try {
-        const response = await fetch(`${API_ROOT}/documentos/${documento.doc_id}`, {
+        const response = await fetch(`${API_ROOT}/documentos/${documento.doc_id}?modo_esperado=${documento.modo_exclusao}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${token}` },
         });
@@ -372,7 +378,10 @@ async function excluirDocumento(documento) {
         state.selectedDoc = null;
         toggleDetailState(false);
         await loadDocuments();
-        mostrarAviso(`Documento "${documento.nome_original}" excluído.`);
+        await carregarLixeira();
+        mostrarAviso(data.modo === 'lixeira'
+            ? `Documento movido para a lixeira. Prazo: ${formatDate(data.expurgo_em)}.`
+            : (data.falhas_arquivos ? 'Registro excluído; a remoção de arquivos precisa de revisão.' : `Documento "${documento.nome_original}" excluído.`));
     } catch (error) {
         console.error(error);
         mostrarAviso(error.message, true);
@@ -387,6 +396,73 @@ deleteDocBtn.addEventListener('click', () => {
     }
 });
 
+const trashPanel = document.getElementById('trashPanel');
+const trashList = document.getElementById('trashList');
+const trashEmpty = document.getElementById('trashEmpty');
+
+async function carregarLixeira() {
+    try {
+        const response = await fetch(`${API_ROOT}/documentos/lixeira`, {
+            headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+        });
+        if (!response.ok) throw new Error('Não foi possível consultar a lixeira.');
+        const data = await response.json();
+        trashPanel.hidden = !data.disponivel;
+        trashList.replaceChildren();
+        trashEmpty.textContent = data.total ? '' : 'Nenhum documento na lixeira.';
+        for (const item of data.documentos) {
+            const artigo = document.createElement('article');
+            artigo.className = 'detail-card';
+            const nome = document.createElement('strong');
+            nome.textContent = item.nome_original;
+            const prazo = document.createElement('p');
+            prazo.textContent = `${item.equipe_nome} — Prazo: ${formatDate(item.expurgo_em)}`;
+            artigo.append(nome, prazo);
+            if (item.pode_restaurar) {
+                const restaurar = document.createElement('button');
+                restaurar.type = 'button';
+                restaurar.className = 'ghost-button';
+                restaurar.textContent = 'Restaurar';
+                restaurar.addEventListener('click', () => restaurarDaLixeira(item, restaurar));
+                artigo.append(restaurar);
+            } else {
+                const vencido = document.createElement('p');
+                vencido.textContent = 'Restauração indisponível';
+                artigo.append(vencido);
+            }
+            trashList.append(artigo);
+        }
+    } catch (error) {
+        trashList.replaceChildren();
+        trashEmpty.textContent = 'Não foi possível consultar a lixeira.';
+    }
+}
+
+async function restaurarDaLixeira(item, botao) {
+    const autorizado = await confirmar({
+        titulo: 'Restaurar documento?', mensagem: 'O documento voltará às listas da equipe e aos acessos autorizados.',
+        confirmar: 'Restaurar', cancelar: 'Cancelar',
+    });
+    if (!autorizado) return;
+    botao.disabled = true;
+    try {
+        const response = await fetch(`${API_ROOT}/documentos/${item.doc_id}/restaurar`, {
+            method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || 'Não foi possível restaurar o documento.');
+        await loadDocuments();
+        await carregarLixeira();
+        mostrarAviso('Documento restaurado.');
+    } catch (error) {
+        mostrarAviso(error.message, true);
+    } finally {
+        botao.disabled = false;
+    }
+}
+
+document.getElementById('trashRefreshBtn').addEventListener('click', carregarLixeira);
+carregarLixeira();
 window.addEventListener('beforeunload', clearPreviewUrl);
 
 loadDocuments();

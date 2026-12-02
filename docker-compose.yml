@@ -29,6 +29,14 @@ services:
       ENVIRONMENT: development
       # Vazia = gerada na primeira vez e guardada no volume `segredos`.
       SECRET_KEY: ${SECRET_KEY:-}
+      # Instalação empresarial opcional, credenciais pelo ambiente privado.
+      SAFEMASK_MODO_EMPRESA: ${SAFEMASK_MODO_EMPRESA:-false}
+      SAFEMASK_EMPRESA_NOME: ${SAFEMASK_EMPRESA_NOME:-}
+      SAFEMASK_ADMIN_NOME: ${SAFEMASK_ADMIN_NOME:-}
+      SAFEMASK_ADMIN_EMAIL: ${SAFEMASK_ADMIN_EMAIL:-}
+      SAFEMASK_ADMIN_SENHA: ${SAFEMASK_ADMIN_SENHA:-}
+      # Repasse opcional, sem default: ausente mantém a exclusão anterior.
+      SAFEMASK_RETENCAO_DOCUMENTOS_DIAS:
     volumes:
       - dados:/dados          # arquivos dos documentos: sobrevivem a reinicios
       - segredos:/segredos    # SECRET_KEY, fora da pasta dos arquivos

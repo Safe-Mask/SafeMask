@@ -2,6 +2,7 @@ from .cargo import Cargo
 from .dado_sensivel import DadoSensivel
 from .documentos import Documento
 from .equipe import Equipe
+from .instalacao_empresa import InstalacaoEmpresa
 from .log_auditoria import LogAuditoria
 from .organizacao import Organizacao
 from .politica_nivel import PoliticaNivel
@@ -15,6 +16,7 @@ __all__ = [
     "DadoSensivel",
     "Documento",
     "Equipe",
+    "InstalacaoEmpresa",
     "LogAuditoria",
     "Organizacao",
     "PoliticaNivel",

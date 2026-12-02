@@ -1,13 +1,14 @@
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import desc, func, or_
 from sqlalchemy.orm import Session
 
-from app.core import autorizacao, politica_niveis, tenancy
+from app.core import autorizacao, empresa, politica_niveis, tenancy
 from app.core.audit import (
     ACAO_ADICIONAR_MEMBRO,
     ACAO_ALTERAR_CARGO,
     ACAO_ALTERAR_POLITICA_NIVEIS,
+    ACAO_CONVITE_EMPRESA,
     ACAO_REMOVER_MEMBRO,
     RESULTADO_NEGADO,
     registrar,
@@ -21,6 +22,7 @@ from app.models.equipe import Equipe
 from app.models.usuario import Usuario
 from app.models.usuario_equipe import UsuarioEquipe
 from app.schemas.equipe import (
+    EquipeConviteCreate,
     EquipeCreate,
     EquipeMembroAdd,
     EquipeMembroCargo,
@@ -189,6 +191,7 @@ def _load_team_detail(db: Session, current_user: Usuario, team_id: int):
             m.user_id == current_user.user_id and int(m.cargo_nivel or 0) >= autorizacao.NIVEL_LIDER
             for m in members
         ),
+        "convites_habilitados": empresa.organizacao_da_instalacao(db) == team_row.organizacao_id,
         "documentos_lista": [
             {
                 "doc_id": row.doc_id,
@@ -270,7 +273,7 @@ def get_equipes_overview(
         total_documentos = (
             db.query(func.count(func.distinct(Documento.doc_id)))
             .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
-            .filter(UsuarioEquipe.team_id == row.team_id)
+            .filter(UsuarioEquipe.team_id == row.team_id, Documento.ativo.is_(True))
             .scalar()
         )
 
@@ -544,6 +547,18 @@ def _outros_lideres(db: Session, team_id: int, user_id: int, cargo_lider: Cargo)
         .scalar()
         or 0
     )
+
+
+@router.post("/{team_id}/convites", response_model=dict, status_code=status.HTTP_201_CREATED)
+def emitir_convite_empresa(
+    team_id: int, payload: EquipeConviteCreate, request: Request, response: Response,
+    db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user),
+):
+    token = empresa.emitir_convite(db, current_user, team_id, str(payload.email))
+    # Não registrar o token ou e-mail convidado.
+    registrar(db, request, current_user.user_id, ACAO_CONVITE_EMPRESA, team_id=team_id)
+    response.headers["Cache-Control"] = "no-store"
+    return {"convite": token, "expira_em_minutos": empresa.MINUTOS_CONVITE}
 
 
 @router.post("/{team_id}/membros", response_model=dict, status_code=status.HTTP_201_CREATED)

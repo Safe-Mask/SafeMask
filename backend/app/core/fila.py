@@ -12,6 +12,9 @@ import logging
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+
+from sqlalchemy import text
 
 logger = logging.getLogger(__name__)
 
@@ -83,3 +86,46 @@ def desligar() -> None:
     if executor is not None:
         esperar_termino()
         executor.shutdown(wait=True)
+
+
+# PostgreSQL: lock de sessão por doc, mesmo entre processos diferentes.
+# SQLite: usado na suíte, trava no processo (não usar múltiplos workers).
+_ativos: set[int] = set()
+_LOCK_NAMESPACE = 0x534D464C
+
+
+@contextmanager
+def travar_documento(db, doc_id: int):
+    """Cede exclusividade não bloqueante até o scan terminar.
+
+    O PostgreSQL libera o lock quando a conexão dedicada cai, inclusive em
+    interrupção do processo. Commits da sessão de trabalho não o liberam.
+    """
+    bind = db.get_bind()
+    if bind.dialect.name == "postgresql":
+        with bind.connect() as conn:
+            parametros = {"ns": _LOCK_NAMESPACE, "doc_id": doc_id}
+            adquirido = bool(conn.execute(text("SELECT pg_try_advisory_lock(:ns, :doc_id)"), parametros).scalar())
+            conn.commit()
+            try:
+                yield adquirido
+            finally:
+                if adquirido:
+                    try:
+                        conn.execute(text("SELECT pg_advisory_unlock(:ns, :doc_id)"), parametros)
+                        conn.commit()
+                    except Exception:
+                        conn.invalidate()
+                        logger.exception("Falha ao liberar lock do doc %s", doc_id)
+        return
+
+    with _trava:
+        adquirido = doc_id not in _ativos
+        if adquirido:
+            _ativos.add(doc_id)
+    try:
+        yield adquirido
+    finally:
+        if adquirido:
+            with _trava:
+                _ativos.discard(doc_id)

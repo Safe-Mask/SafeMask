@@ -35,8 +35,10 @@ const ACOES = {
     ver_parcial: 'Abriu versão parcial',
     ver_original: 'Abriu original',
     adicionar_membro: 'Adicionou membro',
+    convite_empresa: 'Emitiu convite',
     remover_membro: 'Removeu membro',
     excluir_documento: 'Excluiu documento',
+    restaurar_documento: 'Restaurou documento',
     alterar_cargo: 'Alterou cargo',
     alterar_politica_niveis: 'Alterou níveis da equipe',
 };
@@ -183,16 +185,22 @@ function renderEvents(data) {
 
     eventsBody.innerHTML = eventos
         .map((evento) => {
-            const negado = evento.resultado === 'negado';
+            const resultados = {
+                sucesso: ['sucesso', '✓ Sucesso'],
+                negado: ['negado', '⚠ Negado'],
+                erro: ['erro', '⚠ Erro'],
+            };
+            const [classe, rotulo] = Object.hasOwn(resultados, evento.resultado)
+                ? resultados[evento.resultado] : ['erro', 'Desconhecido'];
             // data-label: no celular cada linha vira um cartao e o rotulo da
             // coluna aparece ao lado do valor (ver historico.css).
             return `
-                <tr class="${negado ? 'negado' : ''}">
+                <tr class="${classe === 'sucesso' ? '' : classe}">
                     <td class="audit-when" data-label="Data e hora"><span>${escapeHtml(formatDate(evento.data_hora))}</span></td>
                     <td data-label="Usuário"><span>${escapeHtml(evento.usuario?.nome || '-')}</span></td>
                     <td data-label="Cargo"><span>${escapeHtml(evento.cargo || 'fora da equipe')}</span></td>
                     <td data-label="Ação"><span>${escapeHtml(ACOES[evento.acao] || evento.acao)}${descreverRevisao(evento)}</span></td>
-                    <td data-label="Resultado"><span class="audit-result ${negado ? 'negado' : 'sucesso'}">${negado ? '⚠ Negado' : '✓ Sucesso'}</span></td>
+                    <td data-label="Resultado"><span class="audit-result ${classe}">${rotulo}</span></td>
                     <td data-label="Documento ou membro">${describeTarget(evento)}</td>
                     <td data-label="Equipe"><span>${escapeHtml(evento.equipe?.nome || '-')}</span></td>
                 </tr>

@@ -174,7 +174,8 @@
     border-bottom: none;
 }
 
-.audit-table tbody tr.negado {
+.audit-table tbody tr.negado,
+.audit-table tbody tr.erro {
     background: rgba(255, 59, 92, 0.06);
 }
 
@@ -208,7 +209,8 @@
     background: rgba(0, 230, 118, 0.12);
 }
 
-.audit-result.negado {
+.audit-result.negado,
+.audit-result.erro {
     color: #ff8098;
     background: rgba(255, 59, 92, 0.16);
 }

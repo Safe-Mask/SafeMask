@@ -867,3 +867,13 @@
     font-size: 0.84rem;
     line-height: 1.45;
 }
+
+/* O lote é separado da revisão do documento individual. */
+.upload-stage .batch-panel { margin-top: 1rem; }
+.batch-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
+.batch-form .field-full { grid-column: 1 / -1; }
+.batch-results { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; gap: .5rem; }
+.batch-results li { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; padding: .75rem; border: 1px solid var(--line); border-radius: .75rem; }
+.batch-results li strong { flex: 1 1 12rem; overflow-wrap: anywhere; min-width: 0; }
+.batch-results li p { flex-basis: 100%; margin: 0; }
+@media (max-width: 640px) { .batch-form { grid-template-columns: minmax(0, 1fr); } }

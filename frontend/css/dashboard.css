@@ -679,3 +679,22 @@ body {
 .compliance-panels {
     margin-bottom: 0.9rem;
 }
+
+/* Filtros analíticos e relatórios. */
+.dashboard-filters { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: end; }
+.dashboard-filters label { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.85rem; }
+.dashboard-filters :is(select, input, button) {
+    min-height: 2.5rem; color: var(--white); background: #1a2233;
+    border: 1px solid rgba(61, 255, 176, 0.35); border-radius: 8px; padding: 0.4rem 0.65rem; font: inherit;
+}
+.dashboard-filters button { cursor: pointer; }
+.dashboard-filters button:disabled { opacity: 0.5; cursor: not-allowed; }
+.dashboard-filter-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+#dashboardFeedback { flex-basis: 100%; font-size: 0.85rem; color: var(--text-muted); }
+.dashboard-evolution { grid-column: 1 / -1; }
+.dashboard-team-series { padding: 0.85rem 0; border-bottom: 1px solid rgba(61, 255, 176, 0.15); }
+.dashboard-team-series:last-child { border-bottom: 0; }
+.dashboard-team-series h4 { margin-bottom: 0.6rem; overflow-wrap: anywhere; }
+.dashboard-team-series .bar-item { grid-template-columns: minmax(3rem, 6rem) 1fr minmax(8rem, 10rem); }
+.document-indicators { display: flex; flex-direction: column; gap: 0.4rem; align-items: flex-end; }
+.doc-list li > div:first-child { min-width: 0; overflow-wrap: anywhere; }

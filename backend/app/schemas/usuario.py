@@ -19,4 +19,6 @@ class UsuarioCreate(UsuarioBase):
     nome: str = Field(min_length=1, max_length=120)
     senha_hash: str = Field(min_length=SENHA_MIN, max_length=SENHA_MAX)
 
+    convite: str | None = Field(default=None, min_length=1, max_length=4096)
+
     model_config = ConfigDict(from_attributes=True)

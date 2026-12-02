@@ -1,9 +1,12 @@
 import hashlib
 import logging
+import os
 import tempfile
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import (
     APIRouter,
@@ -11,6 +14,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     Response,
     UploadFile,
@@ -18,11 +22,20 @@ from fastapi import (
 )
 from sqlalchemy.orm import Session
 
-from app.core import armazenamento, comprovante, fila, politica_niveis, revisao, tenancy
+from app.core import (
+    armazenamento,
+    comprovante,
+    fila,
+    politica_niveis,
+    retencao_documentos,
+    revisao,
+    tenancy,
+)
 from app.core.audit import (
     ACAO_EXCLUIR_DOCUMENTO,
     ACAO_GERAR_COMPROVANTE,
     ACAO_LISTAR_DOCUMENTOS,
+    ACAO_RESTAURAR_DOCUMENTO,
     ACAO_REVISAR_TARJAS,
     ACAO_UPLOAD,
     ACAO_UPLOAD_CENSURADO,
@@ -34,6 +47,7 @@ from app.core.audit import (
 )
 from app.core.autorizacao import (
     cargo_na_equipe,
+    equipe_do_usuario,
     nivel_min_original,
     nivel_min_parcial,
 )
@@ -75,6 +89,7 @@ def get_scanner():
 
 
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
+@retencao_documentos.proteger_escrita
 async def upload_documento(
     request: Request,
     file: UploadFile = File(...),
@@ -316,34 +331,33 @@ def gerar_chave_criptografica(arquivo_hash: str, user_id: int) -> str:
     return hashlib.sha256(chave_base.encode()).hexdigest()
 
 
-def caminho_armazenado(documento: Documento) -> Path:
-    """Caminho do PDF tarjado de um documento, com fallback por hash.
+def _exigir_concluido(documento: Documento) -> None:
+    if documento.status_processamento != "CONCLUIDO":
+        raise HTTPException(409, "O processamento do documento ainda não foi concluído.")
 
-    Procura primeiro pelo NOME do arquivo dentro da pasta configurada
-    (SAFEMASK_PASTA_UPLOADS): assim a pasta pode mudar de lugar sem mexer no
-    banco, e a API acha o arquivo iniciada de qualquer diretorio. O caminho
-    gravado no registro continua valendo para os registros antigos.
-    """
+
+def caminho_armazenado(documento: Documento, db: Session | None = None) -> Path:
+    """Respeita a saída por documento; nunca escolhe uma revisão alheia."""
+    _exigir_concluido(documento)
+    lote = documento.fila_lote or (db is not None and _documento_do_lote(db, documento))
     if documento.caminho_storage:
         pela_pasta = CENSURADOS_DIR / armazenamento.nome_do_arquivo(documento.caminho_storage)
-        if pela_pasta.is_file():
+        if pela_pasta.is_file() and not pela_pasta.is_symlink():
             return pela_pasta
-        caminho = Path(documento.caminho_storage)
-        if caminho.is_file():
-            return caminho
+        # Compatibilidade com registros antigos fora da pasta configurada.
+        if not lote:
+            caminho = Path(documento.caminho_storage)
+            if caminho.is_file() and not caminho.is_symlink():
+                return caminho
 
-    candidatos = [
-        item for item in sorted(CENSURADOS_DIR.glob(f"{documento.hash_documento}*"))
-        # O glob por hash alcanca tambem versoes parciais em cache (que tem
-        # `_parcial_` no nome): elas nao sao a versao integralmente censurada.
-        if "_parcial_" not in item.name
-    ]
-    if not candidatos:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Arquivo censurado nao encontrado no armazenamento.",
-        )
-    return candidatos[0]
+    # Nomes antigos exatos, sem glob: o hash é comum a outras versões,
+    # e buscar pelo prefixo poderia selecionar a saída única de outro lote.
+    if not lote:
+        for nome in (f"{documento.hash_documento}_tarjado.pdf", f"{documento.hash_documento}.pdf"):
+            candidato = CENSURADOS_DIR / nome
+            if candidato.is_file() and not candidato.is_symlink():
+                return candidato
+    raise HTTPException(404, "Arquivo censurado nao encontrado no armazenamento.")
 
 
 def duplicar_itens_sensiveis(db: Session, doc_id_origem: int, documentos_destino: list[Documento]) -> int:
@@ -457,9 +471,18 @@ def registrar_acesso_negado(db: Session, request, usuario: Usuario, doc_id: int,
 @router.get("/censurados")
 def listar_documentos_censurados(
     request: Request,
+    team_id: int | None = Query(default=None, ge=1),
+    busca: str | None = Query(default=None, max_length=255),
+    nivel_seguranca: int | None = Query(default=None, ge=1, le=4),
+    status_processamento: Literal["AGUARDANDO", "PROCESSANDO", "CONCLUIDO", "ERRO"] | None = None,
+    data_inicio: date | None = None,
+    data_fim: date | None = None,
     db: Session = Depends(get_db),
     usuario_atual: Usuario = Depends(get_current_user)
 ):
+    if data_inicio and data_fim and data_inicio > data_fim:
+        raise HTTPException(status_code=422, detail="Período inválido.")
+    organizacao_id = tenancy.exigir_organizacao(usuario_atual)
     team_ids = [
         row.team_id
         for row in (
@@ -481,7 +504,7 @@ def listar_documentos_censurados(
             "documentos": [],
         }
 
-    documentos = (
+    consulta = (
         db.query(
             Documento.doc_id,
             Documento.nome_original,
@@ -489,16 +512,32 @@ def listar_documentos_censurados(
             Documento.nivel_seguranca,
             Documento.criado_em,
             Documento.tamanho_bytes,
+            Documento.status_processamento,
             Equipe.team_id,
             Equipe.nome.label("equipe_nome"),
             UsuarioEquipe.user_team_id,
         )
         .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
         .join(Equipe, Equipe.team_id == UsuarioEquipe.team_id)
-        .filter(UsuarioEquipe.team_id.in_(team_ids))
-        .order_by(Documento.criado_em.desc())
-        .all()
+        .filter(
+            UsuarioEquipe.team_id.in_(team_ids),
+            Equipe.organizacao_id == organizacao_id,
+            Documento.ativo.is_(True),
+        )
     )
+    if team_id is not None:
+        consulta = consulta.filter(Equipe.team_id == team_id)
+    if busca:
+        consulta = consulta.filter(Documento.nome_original.icontains(busca, autoescape=True))
+    if nivel_seguranca is not None:
+        consulta = consulta.filter(Documento.nivel_seguranca == nivel_seguranca)
+    if status_processamento is not None:
+        consulta = consulta.filter(Documento.status_processamento == status_processamento)
+    if data_inicio:
+        consulta = consulta.filter(Documento.criado_em >= datetime.combine(data_inicio, time.min))
+    if data_fim:
+        consulta = consulta.filter(Documento.criado_em <= datetime.combine(data_fim, time.max))
+    documentos = consulta.order_by(Documento.criado_em.desc(), Documento.doc_id.desc()).all()
 
     return {
         "usuario": {
@@ -514,6 +553,7 @@ def listar_documentos_censurados(
                 "extensao": row.extensao,
                 "nivel_seguranca": row.nivel_seguranca,
                 "tamanho_bytes": row.tamanho_bytes,
+                "status_processamento": row.status_processamento,
                 "criado_em": iso_utc(row.criado_em),
                 "team_id": row.team_id,
                 "equipe_nome": row.equipe_nome,
@@ -587,6 +627,7 @@ def obter_documento_censurado(
         },
         # Exclusao: so o lider da equipe dona; a tela mostra o botao por isto.
         "pode_excluir": bool(cargo and cargo["nivel"] >= NIVEL_MIN_EXCLUSAO),
+        "modo_exclusao": _modo_exclusao(),
         "preview_url": f"/documentos/censurados/{documento.doc_id}/arquivo",
     }
 
@@ -610,7 +651,7 @@ def obter_arquivo_documento_censurado(
     # Antes o caminho relativo partia do diretorio atual (Path.cwd()): com a
     # API iniciada fora de backend/, o arquivo "sumia".
     try:
-        caminho = caminho_armazenado(documento)
+        caminho = caminho_armazenado(documento, db)
     except HTTPException:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -767,6 +808,7 @@ def chave_dos_itens(itens_para_cobrir: dict) -> str:
 
 
 @router.get("/{doc_id}/parcial")
+@retencao_documentos.proteger_escrita
 def obter_documento_parcial(
     request: Request,
     doc_id: int,
@@ -806,6 +848,8 @@ def obter_documento_parcial(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="O nivel de seguranca deste documento nao permite a descensura para o seu cargo.",
         )
+
+    _exigir_concluido(documento)
 
     # Quem alcanca o minimo do original (cargo e nivel do documento) recebe
     # o original integral.
@@ -858,7 +902,7 @@ def obter_documento_parcial(
     # entregamos a versao tarjada. Servir o original aqui vazaria o documento
     # sempre que o scan nao encontrou nada.
     if not itens_para_cobrir:
-        caminho_censurado = caminho_armazenado(documento)
+        caminho_censurado = caminho_armazenado(documento, db)
         registrar(
             db, request, usuario_atual.user_id, ACAO_VER_PARCIAL,
             documento=documento, detalhe=f"parcial_nivel{nivel}",
@@ -906,7 +950,7 @@ def obter_documento_parcial(
         )
         registrar(db, request, usuario_atual.user_id, ACAO_VER_PARCIAL, documento=documento)
         return responder_arquivo(
-            caminho_armazenado(documento),
+            caminho_armazenado(documento, db),
             f"{documento.nome_original}_censurado.pdf",
         )
     except Exception as e:
@@ -934,6 +978,7 @@ STATUS_RECUSADO = "RECUSADO"
 
 
 @router.post("/upload/lote", status_code=status.HTTP_202_ACCEPTED)
+@retencao_documentos.proteger_escrita
 async def upload_documentos_lote(
     request: Request,
     files: list[UploadFile] = File(...),
@@ -970,14 +1015,7 @@ async def upload_documentos_lote(
             detail=f"Limite de {MAX_ARQUIVOS_POR_LOTE} arquivos por lote.",
         )
 
-    vinculo = (
-        db.query(UsuarioEquipe)
-        .filter(
-            UsuarioEquipe.user_id == usuario_atual.user_id,
-            UsuarioEquipe.team_id == team_id,
-        )
-        .first()
-    )
+    vinculo = equipe_do_usuario(db, usuario_atual, team_id)
     if not vinculo:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1000,7 +1038,7 @@ async def upload_documentos_lote(
             })
             continue
 
-        extensao = caminho_nome.suffix or ".pdf"
+        extensao = caminho_nome.suffix.lower() or ".pdf"
         hash_arquivo = gerar_hash_arquivo(conteudo)
         nome_arquivo = f"{hash_arquivo}{extensao}"
         caminho_original = ORIGINAIS_DIR / nome_arquivo
@@ -1018,6 +1056,7 @@ async def upload_documentos_lote(
             caminho_storage="",
             status_processamento=STATUS_AGUARDANDO,
             cpf_censurados=0,
+            fila_lote=True,
         )
         db.add(documento)
         criados.append(documento)
@@ -1057,24 +1096,183 @@ async def upload_documentos_lote(
     }
 
 
-def _apagar_arquivos_do_conteudo(hash_documento: str) -> int:
-    """Apaga original, versao com tarja e parciais em cache de um conteudo.
 
-    Todos sao nomeados pelo hash (`originais/<hash>.pdf`,
-    `censurados/<hash>_tarjado.pdf`, `censurados/<hash>_parcial_nivel...`,
-    `censurados/<hash>.pdf` da rota salvar-censurado). O hash tem tamanho
-    fixo, entao o prefixo nao alcanca arquivo de outro conteudo. Falha ao
-    apagar vai para o log e nao desfaz a exclusao, ja confirmada no banco.
-    """
-    apagados = 0
-    for pasta in (ORIGINAIS_DIR, CENSURADOS_DIR):
-        for arquivo in pasta.glob(f"{hash_documento}*"):
+_MOTIVOS_FILA = {
+    "original_indisponivel": "O arquivo original está ausente ou não confere com o registro.",
+    "falha_processamento": "Falha ao processar o documento. Verifique a instalação e tente novamente.",
+}
+
+
+def _documento_do_lote(db: Session, documento: Documento) -> bool:
+    if documento.fila_lote:
+        return True
+    # Lotes anteriores à coluna fila_lote são identificados pela auditoria.
+    return db.query(LogAuditoria.doc_id).filter(
+        LogAuditoria.doc_id == documento.doc_id,
+        LogAuditoria.acao == ACAO_UPLOAD,
+        LogAuditoria.detalhe == "lote_aguardando",
+    ).first() is not None
+
+
+def _pode_reprocessar(db: Session, documento: Documento, usuario: Usuario) -> bool:
+    if documento.status_processamento != "ERRO" or not _documento_do_lote(db, documento):
+        return False
+    vinculo = db.get(UsuarioEquipe, documento.user_team_id)
+    if vinculo is None:
+        return False
+    cargo = cargo_na_equipe(db, usuario, vinculo.team_id)
+    return bool(cargo and (vinculo.user_id == usuario.user_id or cargo["nivel"] >= 2))
+
+
+@router.get("/fila/status")
+def status_da_fila(
+    doc_ids: list[int] = Query(..., min_length=1, max_length=MAX_ARQUIVOS_POR_LOTE),
+    db: Session = Depends(get_db),
+    usuario_atual: Usuario = Depends(get_current_user),
+):
+    """Status por documento sem servir PDFs nem revelar IDs de outros tenants."""
+    itens = []
+    for doc_id in dict.fromkeys(doc_ids):
+        documento = buscar_documento_autorizado(db, usuario_atual, doc_id)
+        if documento is None or not _documento_do_lote(db, documento):
+            itens.append({"doc_id": doc_id, "status": "INDISPONIVEL", "motivo": "Documento indisponível.",
+                          "pode_reprocessar": False})
+            continue
+        motivo = None
+        if documento.status_processamento == "ERRO":
+            motivo = _MOTIVOS_FILA.get(documento.erro_processamento, _MOTIVOS_FILA["falha_processamento"])
+        itens.append({"doc_id": doc_id, "status": documento.status_processamento, "motivo": motivo,
+                      "pode_reprocessar": _pode_reprocessar(db, documento, usuario_atual)})
+    return {"itens": itens}
+
+
+@router.post("/fila/{doc_id}/reprocessar", status_code=status.HTTP_202_ACCEPTED)
+def reprocessar_documento(
+    doc_id: int, request: Request,
+    db: Session = Depends(get_db),
+    usuario_atual: Usuario = Depends(get_current_user),
+):
+    documento = buscar_documento_autorizado(db, usuario_atual, doc_id)
+    if documento is None or not _documento_do_lote(db, documento):
+        raise HTTPException(404, "Documento não encontrado ou sem acesso.")
+    with fila.travar_documento(db, doc_id) as adquirido:
+        if not adquirido:
+            raise HTTPException(409, "O documento já está em processamento.")
+        documento = buscar_documento_autorizado(db, usuario_atual, doc_id)
+        if documento is None:
+            raise HTTPException(404, "Documento não encontrado ou sem acesso.")
+        db.refresh(documento)
+        if not documento.ativo:
+            raise HTTPException(404, "Documento não encontrado ou sem acesso.")
+        if documento.status_processamento != "ERRO":
+            raise HTTPException(409, "Apenas documentos com erro podem ser reprocessados.")
+        if not _pode_reprocessar(db, documento, usuario_atual):
+            raise HTTPException(403, "Sem autorização para reprocessar este documento.")
+        if _original_da_fila(documento) is None:
+            raise HTTPException(409, _MOTIVOS_FILA["original_indisponivel"])
+        documento.fila_lote = True
+        documento.status_processamento = STATUS_AGUARDANDO
+        documento.erro_processamento = None
+        documento.caminho_storage = ""
+        documento.cpf_censurados = 0
+        db.commit()
+        registrar(db, request, usuario_atual.user_id, ACAO_UPLOAD,
+                  documento=documento, detalhe="lote_reprocessamento")
+    fila.agendar(processar_upload_da_fila, doc_id)
+    return {"doc_id": doc_id, "status": STATUS_AGUARDANDO}
+
+def _modo_exclusao():
+    try:
+        return "lixeira" if retencao_documentos.dias_retencao() is not None else "definitivo"
+    except retencao_documentos.ConfiguracaoInvalida:
+        return "indisponivel"
+
+
+def _exigir_lider_documento(db, request, usuario, documento, acao):
+    equipe = equipe_do_documento(db, documento)
+    cargo = cargo_na_equipe(db, usuario, equipe.team_id) if equipe else None
+    if not cargo or cargo["nivel"] < NIVEL_MIN_EXCLUSAO:
+        registrar(db, request, usuario.user_id, acao, documento=documento, resultado=RESULTADO_NEGADO)
+        raise HTTPException(403, "Somente o líder da equipe pode excluir ou restaurar documentos.")
+    return equipe
+
+
+def _buscar_lixeira(db, usuario, doc_id):
+    documento = db.query(Documento).filter(
+        Documento.doc_id == doc_id, Documento.ativo.is_(False),
+        Documento.excluido_em.is_not(None), Documento.expurgo_em.is_not(None),
+    ).populate_existing().first()
+    if documento is None:
+        return None
+    equipe = equipe_do_documento(db, documento)
+    if not equipe or equipe.organizacao_id != tenancy.exigir_organizacao(usuario):
+        return None
+    return documento if cargo_na_equipe(db, usuario, equipe.team_id) else None
+
+
+@router.get("/lixeira")
+def listar_lixeira(db: Session = Depends(get_db), usuario_atual: Usuario = Depends(get_current_user)):
+    equipes = retencao_documentos.equipes_lideradas(db, usuario_atual)
+    agora = retencao_documentos.agora_utc()
+    itens = (
+        db.query(Documento, Equipe)
+        .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
+        .join(Equipe, Equipe.team_id == UsuarioEquipe.team_id)
+        .filter(Equipe.team_id.in_(equipes), Documento.ativo.is_(False),
+                Documento.excluido_em.is_not(None), Documento.expurgo_em.is_not(None))
+        .order_by(Documento.excluido_em.desc(), Documento.doc_id)
+        .all()
+    )
+    return {"total": len(itens), "disponivel": bool(equipes and (itens or _modo_exclusao() == "lixeira")), "documentos": [
+        {"doc_id": doc.doc_id, "nome_original": doc.nome_original,
+         "equipe_nome": equipe.nome, "team_id": equipe.team_id,
+         "excluido_em": iso_utc(doc.excluido_em), "expurgo_em": iso_utc(doc.expurgo_em),
+         "pode_restaurar": doc.expurgo_em > agora and doc.status_processamento not in STATUS_EM_PROCESSAMENTO}
+        for doc, equipe in itens
+    ]}
+
+
+@router.post("/{doc_id}/restaurar")
+def restaurar_documento(request: Request, doc_id: int, db: Session = Depends(get_db),
+                        usuario_atual: Usuario = Depends(get_current_user)):
+    documento = _buscar_lixeira(db, usuario_atual, doc_id)
+    if documento is None:
+        registrar_acesso_negado(db, request, usuario_atual, doc_id, ACAO_RESTAURAR_DOCUMENTO)
+        raise HTTPException(404, "Documento não encontrado ou sem acesso.")
+    _exigir_lider_documento(db, request, usuario_atual, documento, ACAO_RESTAURAR_DOCUMENTO)
+    with fila.travar_documento(db, doc_id) as adquirido:
+        if not adquirido:
+            raise HTTPException(409, "O documento está ocupado. Tente novamente.")
+        with retencao_documentos.travar_armazenamento(db, exclusivo=True) as livre:
+            if not livre:
+                raise HTTPException(409, "Armazenamento em manutenção; tente novamente.")
+            documento = _buscar_lixeira(db, usuario_atual, doc_id)
+            if documento is None:
+                raise HTTPException(404, "Documento não encontrado ou sem acesso.")
+            _exigir_lider_documento(db, request, usuario_atual, documento, ACAO_RESTAURAR_DOCUMENTO)
+            if documento.expurgo_em <= retencao_documentos.agora_utc() or documento.status_processamento in STATUS_EM_PROCESSAMENTO:
+                raise HTTPException(409, "Documento indisponível para restauração.")
             try:
-                arquivo.unlink()
-                apagados += 1
-            except OSError:
-                logger.exception("Nao foi possivel apagar %s", arquivo.name)
-    return apagados
+                retencao_documentos.verificar_restauracao(documento, ORIGINAIS_DIR, CENSURADOS_DIR)
+            except retencao_documentos.ArquivoIndisponivel:
+                registrar(db, request, usuario_atual.user_id, ACAO_RESTAURAR_DOCUMENTO,
+                          documento=documento, resultado="negado", detalhe="arquivo_indisponivel_ou_alterado")
+                raise HTTPException(409, "Arquivos indisponíveis ou alterados desde o arquivamento.") from None
+            # A janela pode vencer durante a verificação dos bytes.
+            if documento.expurgo_em <= retencao_documentos.agora_utc():
+                raise HTTPException(409, "Prazo de restauração encerrado.")
+            documento.ativo = True
+            documento.excluido_em = documento.expurgo_em = None
+            documento.hash_versao_lixeira = None
+            try:
+                retencao_documentos.registrar_transacao(
+                    db, request, usuario_atual.user_id, ACAO_RESTAURAR_DOCUMENTO, documento=documento, detalhe="lixeira",
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise HTTPException(503, "Não foi possível restaurar o documento.") from None
+    return {"doc_id": doc_id, "mensagem": "Documento restaurado."}
 
 
 @router.delete("/{doc_id}")
@@ -1083,74 +1281,78 @@ def excluir_documento(
     doc_id: int,
     db: Session = Depends(get_db),
     usuario_atual: Usuario = Depends(get_current_user),
+    modo_esperado: Literal["lixeira", "definitivo"] | None = None,
 ):
-    """Exclui o documento da equipe e seus derivados (art. 18, VI, da LGPD).
-
-    Exclusao fisica: saem o registro e os dados sensiveis dele. O original, a
-    versao com tarja e as parciais em cache sao compartilhados por hash com as
-    copias de outras equipes e com reenvios do mesmo arquivo; so saem do disco
-    quando nenhum outro documento usa aquele hash. A copia de outra equipe nao
-    e tocada. Os eventos anteriores da trilha ficam, sem o vinculo ao
-    documento apagado.
-    Correcao trazida do PI-III (CAMPUSCEUB/SafeMask#23).
-    """
+    """Exclusão física por padrão; lixeira somente com retenção configurada."""
     documento = buscar_documento_autorizado(db, usuario_atual, doc_id)
     if not documento:
         registrar_acesso_negado(db, request, usuario_atual, doc_id, ACAO_EXCLUIR_DOCUMENTO)
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Documento não encontrado ou sem acesso.",
-        )
+        raise HTTPException(404, "Documento não encontrado ou sem acesso.")
+    _exigir_lider_documento(db, request, usuario_atual, documento, ACAO_EXCLUIR_DOCUMENTO)
+    with fila.travar_documento(db, doc_id) as adquirido:
+        if not adquirido:
+            raise HTTPException(409, "O documento está ocupado. Tente novamente.")
+        documento = buscar_documento_autorizado(db, usuario_atual, doc_id)
+        if documento is None:
+            raise HTTPException(404, "Documento não encontrado ou sem acesso.")
+        db.refresh(documento)
+        if not documento.ativo:
+            raise HTTPException(404, "Documento não encontrado ou sem acesso.")
+        equipe = _exigir_lider_documento(db, request, usuario_atual, documento, ACAO_EXCLUIR_DOCUMENTO)
+        if documento.status_processamento in STATUS_EM_PROCESSAMENTO:
+            raise HTTPException(409, "O documento ainda está sendo processado. Tente de novo em instantes.")
+        try:
+            dias = retencao_documentos.dias_retencao()
+        except retencao_documentos.ConfiguracaoInvalida:
+            raise HTTPException(503, "Política de retenção indisponível.") from None
+        modo = "lixeira" if dias is not None else "definitivo"
+        if modo_esperado is not None and modo_esperado != modo:
+            raise HTTPException(409, "A política de exclusão mudou. Abra os detalhes e confirme novamente.")
+        if dias is not None:
+            with retencao_documentos.travar_armazenamento(db, exclusivo=True) as livre:
+                if not livre:
+                    raise HTTPException(409, "Armazenamento em manutenção; tente novamente.")
+                documento.hash_versao_lixeira = retencao_documentos.fingerprint_arquivamento(documento, CENSURADOS_DIR)
+                documento.ativo = False
+                documento.excluido_em = retencao_documentos.agora_utc()
+                documento.expurgo_em = documento.excluido_em + timedelta(days=dias)
+                prazo = iso_utc(documento.expurgo_em)
+                try:
+                    retencao_documentos.registrar_transacao(
+                        db, request, usuario_atual.user_id, ACAO_EXCLUIR_DOCUMENTO,
+                        documento=documento, detalhe="lixeira",
+                    )
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise HTTPException(503, "Não foi possível mover o documento para a lixeira.") from None
+                return {"mensagem": "Documento movido para a lixeira.", "doc_id": doc_id,
+                        "arquivos_apagados": 0, "modo": "lixeira", "expurgo_em": prazo}
 
-    equipe = equipe_do_documento(db, documento)
-    cargo = cargo_na_equipe(db, usuario_atual, equipe.team_id) if equipe else None
-    if not cargo or cargo["nivel"] < NIVEL_MIN_EXCLUSAO:
-        registrar(
-            db, request, usuario_atual.user_id, ACAO_EXCLUIR_DOCUMENTO,
-            documento=documento, resultado=RESULTADO_NEGADO,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Somente o líder da equipe pode excluir documentos.",
-        )
-
-    if documento.status_processamento in STATUS_EM_PROCESSAMENTO:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="O documento ainda está sendo processado. Tente de novo em instantes.",
-        )
-
-    hash_documento = documento.hash_documento
-
-    # Os eventos anteriores continuam, sem o vinculo (ON DELETE SET NULL no
-    # PostgreSQL; explicito aqui para valer tambem no SQLite dos testes).
-    db.query(LogAuditoria).filter(LogAuditoria.doc_id == doc_id).update(
-        {LogAuditoria.doc_id: None}, synchronize_session=False
-    )
-    db.delete(documento)
-    db.flush()
-    em_uso = (
-        db.query(Documento.doc_id).filter(Documento.hash_documento == hash_documento).first()
-        is not None
-    )
-    db.commit()
-
-    # Arquivos so depois do commit: se o banco falhar, nada some do disco.
-    arquivos_apagados = 0 if em_uso else _apagar_arquivos_do_conteudo(hash_documento)
-
-    # Sem documento: o registro ja nao existe. A equipe identifica o evento.
-    registrar(
-        db, request, usuario_atual.user_id, ACAO_EXCLUIR_DOCUMENTO,
-        team_id=equipe.team_id, cargo_id=None,
-    )
-    return {
-        "mensagem": "Documento excluído.",
-        "doc_id": doc_id,
-        "arquivos_apagados": arquivos_apagados,
-    }
+        with retencao_documentos.travar_armazenamento(db, exclusivo=True) as livre:
+            if not livre:
+                raise HTTPException(409, "Armazenamento em manutenção; tente novamente.")
+            hash_documento = documento.hash_documento
+            team_id = equipe.team_id
+            db.query(LogAuditoria).filter(LogAuditoria.doc_id == doc_id).update(
+                {LogAuditoria.doc_id: None}, synchronize_session=False
+            )
+            db.delete(documento)
+            db.commit()
+            # Manter comportamento legado; só apagar após commit e preservar
+            # todas as referências, inclusive a lixeira de outra equipe.
+            arquivos_apagados, falhas = retencao_documentos.apagar_sem_referencias(
+                db, hash_documento, ORIGINAIS_DIR, CENSURADOS_DIR)
+            registrar(db, request, usuario_atual.user_id, ACAO_EXCLUIR_DOCUMENTO, team_id=team_id,
+                      resultado="erro" if falhas else "sucesso",
+                      detalhe="remocao_arquivos_incompleta" if falhas else None)
+        return {"mensagem": "Documento excluído.", "doc_id": doc_id,
+                "arquivos_apagados": arquivos_apagados, "modo": "definitivo",
+                "falhas_arquivos": falhas}
 
 
 @router.post("/salvar-censurado", status_code=status.HTTP_201_CREATED)
+@retencao_documentos.proteger_escrita
 async def salvar_documento_censurado(
     request: Request,
     file: UploadFile = File(...),
@@ -1320,68 +1522,102 @@ def fabrica_sessao_trabalho() -> Session:
     return SessionLocal()
 
 
-def processar_upload_da_fila(doc_id: int) -> None:
-    """Processa um documento AGUARDANDO do lote (threads fora da requisicao).
+def _original_da_fila(documento: Documento) -> Path | None:
+    """Confere a origem por hash registrado, inclusive extensões legadas."""
+    digest = documento.hash_documento
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        return None
+    for candidato in sorted(ORIGINAIS_DIR.glob(f"{digest}.*")):
+        if candidato.is_symlink() or candidato.suffix.lower() != ".pdf" or not candidato.is_file():
+            continue
+        try:
+            if gerar_hash_arquivo(candidato.read_bytes()) == digest:
+                return candidato
+        except OSError:
+            continue
+    return None
 
-    Cada task usa sessao propria: a requisicao HTTP que aceitou o arquivo ja
-    encerrou. O status avanca AGUARDANDO -> PROCESSANDO -> CONCLUIDO | ERRO
-    sempre comprometido, para que o documento nunca fique preso no meio.
-    """
+
+def recuperar_fila() -> None:
+    """Reagenda tarefas persistidas; o lock do worker evita duplicação."""
     db = fabrica_sessao_trabalho()
     try:
-        documento = db.get(Documento, doc_id)
-        if documento is None or documento.status_processamento != STATUS_AGUARDANDO:
-            return
+        ids = [doc.doc_id for doc in db.query(Documento).filter(
+            Documento.ativo.is_(True), Documento.status_processamento.in_(STATUS_EM_PROCESSAMENTO),
+        ).all() if _documento_do_lote(db, doc)]
+    finally:
+        db.close()
+    for doc_id in ids:
+        fila.agendar(processar_upload_da_fila, doc_id, True)
 
-        equipe = equipe_do_documento(db, documento)
-        niveis = (
-            politica_niveis.niveis_da_equipe(db, equipe.team_id) if equipe else {}
-        )
 
-        documento.status_processamento = "PROCESSANDO"
-        db.commit()
-
-        candidatos = list(ORIGINAIS_DIR.glob(f"{documento.hash_documento}*"))
-        if not candidatos:
-            raise FileNotFoundError(
-                f"Original nao encontrado na fila: {documento.hash_documento}"
-            )
-
-        get_scanner().scan_and_save(
-            file_path=str(candidatos[0]),
-            db=db,
-            user_team_id=documento.user_team_id,
-            nome_original=documento.nome_original,
-            nivel_seguranca=documento.nivel_seguranca,
-            dir_original=ORIGINAIS_DIR,
-            dir_censurado=CENSURADOS_DIR,
-            niveis=niveis,
-            documento=documento,
-        )
-        db.commit()
-
-        if documento.status_processamento == "ERRO" or not documento.caminho_storage:
-            # Scan concluso com Falha (sem paginas, OCR vazio): o commit de cima
-            # persistiu ERRO; nada mais a fazer aqui.
-            logger.error(f"Lote: doc {doc_id} terminou como ERRO.")
-    except Exception:
-        logger.exception("Lote: falha ao processar doc %s.", doc_id)
-        db.rollback()
-        _marcar_erro_da_fila(db, doc_id)
+def processar_upload_da_fila(doc_id: int, retomar: bool = False) -> None:
+    """Processa no mesmo registro, sob lock, inclusive após interrupção."""
+    db = fabrica_sessao_trabalho()
+    try:
+        with fila.travar_documento(db, doc_id) as adquirido:
+            if not adquirido:
+                return
+            documento = db.get(Documento, doc_id)
+            permitidos = STATUS_EM_PROCESSAMENTO if retomar else (STATUS_AGUARDANDO,)
+            if (documento is None or not documento.ativo or documento.status_processamento not in permitidos
+                    or not _documento_do_lote(db, documento)):
+                return
+            try:
+                documento.fila_lote = True
+                documento.status_processamento = "PROCESSANDO"
+                documento.erro_processamento = None
+                documento.caminho_storage = ""
+                db.commit()
+                original = _original_da_fila(documento)
+                if original is None:
+                    _marcar_erro_da_fila(db, doc_id, "original_indisponivel")
+                    return
+                equipe = equipe_do_documento(db, documento)
+                if equipe is None:
+                    raise ValueError("Vínculo da fila indisponível")
+                niveis = politica_niveis.niveis_da_equipe(db, equipe.team_id)
+                db.query(DadoSensivel).filter(DadoSensivel.doc_id == doc_id).delete(synchronize_session=False)
+                documento.cpf_censurados = 0
+                with retencao_documentos.travar_armazenamento(db) as livre:
+                    if not livre:
+                        db.rollback()
+                        _marcar_erro_da_fila(db, doc_id)
+                        return
+                    # O scanner legado grava <hash>_tarjado.pdf. Isolamos
+                    # cada tentativa para não sobrescrever PDFs de outras
+                    # equipes, revisões ou documentos com o mesmo original.
+                    with tempfile.TemporaryDirectory(prefix=".fila-", dir=CENSURADOS_DIR) as pasta:
+                        staging = Path(pasta)
+                        get_scanner().scan_and_save(
+                            file_path=str(original), db=db, user_team_id=documento.user_team_id,
+                            nome_original=documento.nome_original, nivel_seguranca=documento.nivel_seguranca,
+                            dir_original=ORIGINAIS_DIR, dir_censurado=staging,
+                            niveis=niveis, documento=documento,
+                        )
+                        if documento.status_processamento != "CONCLUIDO" or not documento.caminho_storage:
+                            raise ValueError("O scanner não concluiu a saída do lote")
+                        saida = Path(documento.caminho_storage)
+                        if (saida.is_symlink() or not saida.is_file()
+                                or saida.resolve().parent != staging.resolve()):
+                            raise ValueError("Saída da fila fora do diretório da tentativa")
+                        destino = CENSURADOS_DIR / f"{documento.hash_documento}_{doc_id}_{uuid4().hex}_tarjado.pdf"
+                        os.replace(saida, destino)
+                        documento.caminho_storage = str(destino)
+                    db.commit()
+            except Exception:
+                logger.error("Lote: falha ao processar doc %s.", doc_id)
+                db.rollback()
+                _marcar_erro_da_fila(db, doc_id)
     finally:
         db.close()
 
 
-def _marcar_erro_da_fila(db: Session, doc_id: int) -> None:
-    """Deixa o documento do lote explicitamente em ERRO, sempre.
-
-    A marca de ERRO dentro do scan roda antes do rollback do worker e seria
-    perdida; aqui o doc e reconsultado na sessao limpa e o status ganha
-    commit proprio. Se o doc ja virou ERRO, a operacao e idempotente.
-    """
+def _marcar_erro_da_fila(db: Session, doc_id: int, motivo: str = "falha_processamento") -> None:
     documento = db.get(Documento, doc_id)
-    if documento is None or documento.status_processamento == "ERRO":
-        db.commit()
-        return
-    documento.status_processamento = "ERRO"
+    if documento is not None:
+        documento.fila_lote = True
+        documento.status_processamento = "ERRO"
+        documento.erro_processamento = motivo
+        documento.caminho_storage = ""
     db.commit()

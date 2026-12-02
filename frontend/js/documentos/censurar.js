@@ -79,6 +79,7 @@ function normalizeTeams(rawTeams) {
 
 function setTeams(teams) {
     state.teams = normalizeTeams(teams);
+    window.SafeMaskLote?.setEquipes(state.teams);
     try {
         localStorage.setItem('userTeams', JSON.stringify(state.teams));
     } catch (error) {
@@ -244,6 +245,7 @@ async function loadUserTeams() {
     } catch (error) {
         console.error(error);
         state.teams = [];
+        window.SafeMaskLote?.setEquipes([]);
         renderTeams();
     }
 }

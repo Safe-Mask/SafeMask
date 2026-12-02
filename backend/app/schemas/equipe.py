@@ -55,3 +55,10 @@ class PoliticaNiveisUpdate(BaseModel):
     """
 
     niveis: dict[str, int]
+
+
+class EquipeConviteCreate(BaseModel):
+    """Líder informa apenas o e-mail; cargo inicial nunca vem do cliente."""
+
+    email: EmailStr
+    model_config = ConfigDict(extra="forbid")
