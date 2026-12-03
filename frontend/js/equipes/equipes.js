@@ -96,28 +96,47 @@ function renderTeams(teams) {
         return;
     }
 
-    teamList.innerHTML = teams
-        .map((team) => {
-            const description = team.descricao ? escapeHtml(team.descricao) : 'Sem descricao cadastrada';
-            return `
-                <li class="team-card">
-                    <a class="team-card-link" href="detalhe.html?team_id=${team.team_id}">
-                        <div class="team-card-top">
-                            <div>
-                                <strong>${escapeHtml(team.nome)}</strong>
-                                <p>${description}</p>
-                            </div>
-                            <span class="pill ok">Abrir</span>
+    const categorias = [
+        ['lider', 'Líder'],
+        ['supervisor', 'Supervisor'],
+        ['membro', 'Membro'],
+        [null, 'Sem cargo reconhecido'],
+    ];
+    const conhecidos = categorias.slice(0, -1).map(([cargo]) => cargo);
+    const renderCard = (team) => {
+        const description = team.descricao ? escapeHtml(team.descricao) : 'Sem descricao cadastrada';
+        return `
+            <li class="team-card">
+                <a class="team-card-link" href="detalhe.html?team_id=${encodeURIComponent(team.team_id)}">
+                    <div class="team-card-top">
+                        <div>
+                            <strong>${escapeHtml(team.nome)}</strong>
+                            <p>${description}</p>
                         </div>
-                        <div class="team-card-meta">
-                            <span class="pill wait">${team.membros} membro(s)</span>
-                            <span class="pill wait">${team.documentos} documento(s)</span>
-                        </div>
-                    </a>
-                </li>
-            `;
-        })
-        .join('');
+                        <span class="pill ok">Abrir</span>
+                    </div>
+                    <div class="team-card-meta">
+                        <span class="pill wait">${Number(team.membros) || 0} membro(s)</span>
+                        <span class="pill wait">${Number(team.documentos) || 0} documento(s)</span>
+                    </div>
+                </a>
+            </li>
+        `;
+    };
+    teamList.innerHTML = categorias.map(([cargo, titulo]) => {
+        const grupo = teams.filter((team) => {
+            const cargoExibicao = ['integrante', 'colaborador'].includes(team.cargo_usuario)
+                ? 'membro' : team.cargo_usuario;
+            return cargo === null ? !conhecidos.includes(cargoExibicao) : cargoExibicao === cargo;
+        });
+        if (!grupo.length) return '';
+        return `
+            <li class="team-group">
+                <h4 class="team-group-title">${titulo}</h4>
+                <ul class="equipes-list">${grupo.map(renderCard).join('')}</ul>
+            </li>
+        `;
+    }).join('');
 
     const maxMembers = Math.max(...teams.map((team) => team.membros), 1);
     teamChart.innerHTML = teams

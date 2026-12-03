@@ -19,7 +19,7 @@ from app.models.equipe import Equipe
 from app.models.log_auditoria import LogAuditoria
 from app.models.usuario import Usuario
 from app.models.usuario_equipe import UsuarioEquipe
-from app.routes.auditoria import equipes_auditaveis
+from app.routes.auditoria import equipes_auditaveis, filtros_contexto_organizacao
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 DIAS_NEGADOS = 30
@@ -50,8 +50,11 @@ def _periodo(inicio: date | None, fim: date | None):
     return datetime.combine(inicio, time.min), datetime.combine(fim, time.max)
 
 
-def _filtros(team_ids, periodo):
-    filtros = [UsuarioEquipe.team_id.in_(team_ids), Documento.ativo.is_(True)]
+def _filtros(team_ids, periodo, organizacao_id):
+    # O escopo de equipes já foi autorizado em _equipes. Além disso, o dono
+    # do vínculo do documento deve pertencer à organização do solicitante.
+    filtros = [UsuarioEquipe.team_id.in_(team_ids), Documento.ativo.is_(True),
+               UsuarioEquipe.usuario.has(Usuario.organizacao_id == organizacao_id)]
     if periodo:
         filtros += [Documento.criado_em >= periodo[0], Documento.criado_em <= periodo[1]]
     return filtros
@@ -75,7 +78,8 @@ def get_dashboard_overview(
     db: Session = Depends(get_db), current_user: Usuario = Depends(get_current_user),
 ):
     disponiveis, equipes = _equipes(db, current_user, team_id)
-    filtros = _filtros([e.team_id for e in equipes], _periodo(data_inicio, data_fim))
+    filtros = _filtros([e.team_id for e in equipes], _periodo(data_inicio, data_fim),
+                      current_user.organizacao_id)
     contagens = dict(db.query(UsuarioEquipe.team_id, func.count(Documento.doc_id))
                     .join(Documento, Documento.user_team_id == UsuarioEquipe.user_team_id)
                     .filter(*filtros).group_by(UsuarioEquipe.team_id).all())
@@ -113,12 +117,12 @@ def _janela(periodo, meses):
     return [(c // 12, c % 12 + 1) for c in range(primeiro, ultimo + 1)]
 
 
-def _por_equipe(db, equipes, periodo, janela):
+def _por_equipe(db, equipes, periodo, janela, organizacao_id):
     # Cada equipe conserva meses sem documentos para a evolução temporal.
     series = {e.team_id: {
         f"{ano:04d}-{mes:02d}": {"documentos": 0, "tarjas": 0, "censurados": 0, "nivel_alto": 0}
         for ano, mes in janela} for e in equipes}
-    filtros = _filtros(list(series), periodo)
+    filtros = _filtros(list(series), periodo, organizacao_id)
     if periodo is None:
         filtros.append(Documento.criado_em >= datetime(janela[0][0], janela[0][1], 1))
     if series:
@@ -157,10 +161,11 @@ def obter_conformidade(
     tipos = (db.query(DadoSensivel.tipo_entidade, func.count(DadoSensivel.sensivel_id))
              .join(Documento, Documento.doc_id == DadoSensivel.doc_id)
              .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
-             .filter(*_filtros(ids, periodo)).group_by(DadoSensivel.tipo_entidade).all()) if ids else []
+             .filter(*_filtros(ids, periodo, current_user.organizacao_id))
+             .group_by(DadoSensivel.tipo_entidade).all()) if ids else []
     tarjas_por_tipo = sorted(({"tipo": t, "rotulo": ROTULOS.get(t, t), "quantidade": int(n)} for t, n in tipos),
                             key=lambda t: (-t["quantidade"], t["rotulo"]))
-    por_equipe = _por_equipe(db, equipes, periodo, janela)
+    por_equipe = _por_equipe(db, equipes, periodo, janela, current_user.organizacao_id)
     contagens = {f"{ano:04d}-{mes:02d}": {"documentos": 0, "tarjas": 0} for ano, mes in janela}
     for equipe in por_equipe:
         for item in equipe["por_mes"]:
@@ -172,7 +177,8 @@ def obter_conformidade(
     if auditaveis:
         desde = periodo[0] if periodo else datetime.now(UTC).replace(tzinfo=None) - timedelta(days=DIAS_NEGADOS)
         filtros = [LogAuditoria.team_id.in_(auditaveis), LogAuditoria.resultado == RESULTADO_NEGADO,
-                   LogAuditoria.data_hora >= desde]
+                   LogAuditoria.data_hora >= desde,
+                   *filtros_contexto_organizacao(current_user.organizacao_id)]
         if periodo:
             filtros.append(LogAuditoria.data_hora <= periodo[1])
         linhas = db.query(LogAuditoria.acao, func.count(LogAuditoria.log_id)).filter(*filtros).group_by(
@@ -187,7 +193,7 @@ def obter_conformidade(
 def _relatorio(db, usuario, team_id, inicio, fim):
     _, equipes = _equipes(db, usuario, team_id)
     periodo = _periodo(inicio, fim)
-    return _por_equipe(db, equipes, periodo, _janela(periodo, MESES_PADRAO))
+    return _por_equipe(db, equipes, periodo, _janela(periodo, MESES_PADRAO), usuario.organizacao_id)
 
 
 def _nome_csv(nome):

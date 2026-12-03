@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.core import retencao_auditoria, tenancy
@@ -63,6 +64,32 @@ def _em_utc(valor: datetime | None) -> datetime | None:
     return valor.astimezone(UTC).replace(tzinfo=None)
 
 
+def filtros_contexto_organizacao(organizacao_id: int) -> list:
+    """Não expor contexto histórico inconsistente; preservar logs sem referência.
+
+    O ator e, quando presente, o alvo precisam ser do tenant autorizado.
+    Um documento ainda referenciado precisa pertencer à equipe do evento e
+    ao tenant (inclusive seu autor); após SET NULL, o evento sem documento
+    continua elegível. Não apagar nem modificar linhas da trilha.
+    """
+    usuarios = select(Usuario.user_id).where(Usuario.organizacao_id == organizacao_id).correlate(None)
+    documento_no_escopo = (
+        select(Documento.doc_id)
+        .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
+        .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
+        .where(Documento.doc_id == LogAuditoria.doc_id,
+               UsuarioEquipe.team_id == LogAuditoria.team_id,
+               Usuario.organizacao_id == organizacao_id)
+        .correlate(LogAuditoria)
+        .exists()
+    )
+    return [
+        LogAuditoria.user_id.in_(usuarios),
+        or_(LogAuditoria.alvo_user_id.is_(None), LogAuditoria.alvo_user_id.in_(usuarios)),
+        or_(LogAuditoria.doc_id.is_(None), documento_no_escopo),
+    ]
+
+
 def filtros_da_consulta(db: Session, usuario: Usuario, team_id, doc_id, acao, data_inicio, data_fim) -> list:
     """Confere a permissao e devolve os filtros da consulta."""
     permitidas = equipes_auditaveis(db, usuario)
@@ -93,7 +120,8 @@ def filtros_da_consulta(db: Session, usuario: Usuario, team_id, doc_id, acao, da
             detail="data_inicio precisa ser anterior a data_fim.",
         )
 
-    filtros = [LogAuditoria.team_id.in_(permitidas)]
+    filtros = [LogAuditoria.team_id.in_(permitidas),
+               *filtros_contexto_organizacao(tenancy.exigir_organizacao(usuario))]
     if team_id is not None:
         filtros.append(LogAuditoria.team_id == team_id)
     if doc_id is not None:

@@ -74,3 +74,22 @@ def test_caminho_do_tesseract_vem_da_variavel_de_ambiente(monkeypatch, tmp_path)
     modulo_scanner.configurar_tesseract()
 
     assert modulo_scanner.pytesseract.pytesseract.tesseract_cmd == str(executavel)
+
+
+def test_upload_ocr_com_prazo_excedido_recusa_sem_documento(client, seed, scanner_real, monkeypatch):
+    from scanner import scanner as modulo_scanner
+
+    def processo_lento(*args, **kwargs):
+        assert 0 < kwargs.get("timeout", 0) <= 60
+        raise RuntimeError("Tesseract process timeout")
+
+    monkeypatch.setattr(modulo_scanner.pytesseract, "image_to_string", processo_lento)
+    resp = client.post(
+        "/documentos/upload",
+        headers=AUTH,
+        files={"file": ("oficio.pdf", _pdf_escaneado(), "application/pdf")},
+        data={"titulo": "Oficio", "nivel_seguranca": "1", "teams": f"[{seed['equipe_a'].team_id}]"},
+    )
+    assert resp.status_code == 503, resp.text
+    assert "OCR" in resp.json()["detail"] and "timeout" not in resp.text
+    assert seed["db"].query(Documento).count() == 0

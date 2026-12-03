@@ -28,7 +28,7 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
 | Política de visibilidade | `PoliticaNivel` (tipo_entidade → nivel_requerido, por equipe) | Ajuste fino sem código |
 | RBAC/níveis | `Cargo` (membro=1, supervisor=2, líder=3), `UsuarioEquipe`, `autorizacao.py` | "Quem pede" já tem identificação segura |
 | Auditoria | `log_auditoria` (+ rotas consulta/CSV) | Registra ações e versões; retenção e recuperação ainda precisam de validação |
-| Detecção existente | regex + validadores, OCR Tesseract e NER local opcional (`backend/scanner/scanner.py`) | O Compose padrão não inclui NER; a integração Gemini por API é uma entrega pendente |
+| Detecção existente | regex + validadores, OCR Tesseract e NER local opcional (`backend/scanner/scanner.py`) | O Compose padrão não inclui NER; adaptador Gemini experimental desligado por padrão, sem homologação do provedor |
 | Migrações no boot | `app/main.py` + `database.py` (`create_all` + `garantir_schema_*`) | Migrações incrementais no boot; restore e compatibilidade precisam de teste |
 
 ---
@@ -41,7 +41,7 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
   - `POST /documentos/upload/lote` — multipart com vários PDFs numa requisição
   - Validação (magic bytes `%PDF-`, 20 MB) reaproveitada de `core/uploads.py`
   - Retorna `doc_id` + status inicial para cada arquivo
-- [x] **1.2 Fila em memória (recuperação após reinício pendente, #282)**
+- [x] **1.2 Fila em memória com recuperação persistida (#282)**
   - ThreadPoolExecutor (1–2 workers — scan/OCR são pesados) em `core/fila.py` (novo)
   - `status_processamento`: `AGUARDANDO → PROCESSANDO → CONCLUIDO | ERRO`, status persistido por doc; a tarefa em execução fica na memória
   - Expor status e recuperação/retry à UI; atualmente a listagem apresenta status, detalhes do documento pela rota `GET /documentos/censurados/{id}`
@@ -56,13 +56,13 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
   - `test_upload_lote.py`: lote com 3 PDFs (1 quebrado de propósito), fila processa, status correto
   - `test_entrega_niveis.py`: mesmo doc pedido por 3 cargos → 3 versões certas e nova validação a cada pedido
   - e2e (`scripts/e2e.py`) atualizado com o fluxo lote→scan→pedidos por nível
-- [ ] **1.6 Painel (mínimo necessário, #283)**
+- [x] **1.6 Painel de lote (#283)**
   - Wizard de upload aceita múltiplos arquivos + fila visível (status em tempo real, polling)
   - Lista de documentos passa a priorizar "abrir versão conforme meu nível" (comportamento atual já ok — revisar textos pra cara de painel admin, não app de usuário)
 
 ## FASE 2 — On-premise de verdade (dep. Fase 1)
 
-- [x] **2.1 Docker Compose**: serviços `db`, `api` e `web`, volumes persistentes e Tesseract `por` no build. NER não embutido; o fluxo Gemini segue pendente.
+- [x] **2.1 Docker Compose**: serviços `db`, `api` e `web`, volumes persistentes e Tesseract `por` no build. NER não embutido; Gemini segue desligado na demo padrão.
 - [x] **2.2 Telas locais**: nginx serve a raiz e o frontend; `config.js` usa a API local. Não é necessário servir os estáticos pelo FastAPI para a demo.
 - [x] **2.3 Seed de instalação (#285)**: seed fictício e modo empresarial opcional para banco vazio, com administrador inicial e cadastro por convite na mesma empresa. Ver [instalação empresarial](documentation/operacao/instalacao-empresa.md). No modo padrão, cada cadastro público continua criando uma organização.
 - [x] **2.4 Suporte a `DATABASE_URL` local**: PostgreSQL no Compose; SQLite é usado em testes.
@@ -103,21 +103,21 @@ Agora: **SafeMask é o intermediário dos documentos da empresa**.
 
 ## Entrega com Gemini e critérios de segurança (#281, #278)
 
-A integração por API é o objetivo atualizado do MVP, não uma capacidade
-encontrada na revisão da main. Não há cliente, SDK ou configuração Gemini
-implementados no código atual. Não configurar chaves nem enviar documentos
-a serviços externos nesta demonstração. O NER local continua como opção
-legada e a demo em Docker usa regex, validação e OCR.
+A integração por API é o objetivo atualizado do MVP. O código contém um
+adaptador experimental desligado por padrão e limitado às amostras fictícias
+fixas. A homologação real exige credencial autorizada, modelo disponível na
+conta, teste do provedor e verificação das tarjas finais. O NER local
+continua opcional; a demo padrão em Docker usa regex, validadores e OCR.
 
 | Issue | Estado verificável / critério restante |
 | --- | --- |
-| #86 | Integração Gemini via API ainda necessária; validar detecções e tarjas, tratamento de limites/indisponibilidade, sem dados reais. |
+| #86 | Adaptador experimental; verificar chamada real, quota, falhas e tarjas em PDF fictício. |
 | #278 | Política de dados fictícios e aprovação para uso real: [decisão](documentation/decisoes/uso-seguro-gemini.md). |
-| #280 | Hash SHA-256 é persistido; conferir integridade antes de entregar e registrar falhas ainda precisa de validação. |
-| #282 | Fila em memória; recuperar documentos pendentes após reinício sem duplicar tarefas. |
-| #283 | API de lote existe; UI com acompanhamento individual ainda pendente. |
-| #284 | Testar remoção efetiva de conteúdo em PDFs textuais e digitalizados, incluindo integração Gemini quando existir. |
-| #285 | Definir admin inicial e membros da mesma empresa, sem credenciais fixas. |
+| #280 | Integridade de novos artefatos e verificação antes da entrega publicadas em `b14fa70`; legados sem hash confiável exigem decisão e remediação. |
+| #282 | Recuperação de fila após reinício entregue e testada em laboratório. |
+| #283 | API e interface de lote com acompanhamento individual entregues. |
+| #284 | Testar remoção efetiva em PDFs textuais/digitalizados e níveis de acesso; Gemini real ainda pendente. |
+| #285 | Modo empresarial opcional entregue; instalação e credenciais reais dependem de homologação. |
 
 A entrega de hoje não garante LGPD, anonimização integral, criptografia em
 repouso nem prontidão para uso empresarial. A recuperação de fila foi validada

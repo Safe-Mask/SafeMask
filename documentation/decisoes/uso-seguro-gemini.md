@@ -1,21 +1,26 @@
 # Decisão proposta: uso seguro do Gemini no MVP (#278)
 
-**Referência:** main `4f50bd1`, revisada em 01/12/2026.
-**Status:** proposta documental para aprovação da equipe; integração e prova de
-remoção efetiva não executadas. Issues relacionadas: #86, #281 e #284.
+**Referência:** revisão de 02/12/2026, sobre main `b14fa70`.
+**Status:** política conservadora e implementação experimental com validação local;
+nenhuma chamada real ao provedor foi executada. Aceite da equipe pendente.
+Issues relacionadas: #86, #281 e #284.
 
 ## Estado atual e finalidade
 
-A detecção atual é executada no servidor: regex, validadores, OCR Tesseract e NER
-local opcional. O Compose não instala NER. O levantamento dos arquivos
-versionados, dependências, configurações e scanner não encontrou uso do SDK ou
-API Gemini. Não há parâmetro Gemini suportado nesta versão: não introduzir uma
-chave presumida no arquivo .env nem no navegador para esta entrega.
+A detecção padrão ocorre no servidor: regex, validadores, OCR Tesseract e
+NER local opcional. O Compose não instala NER. O código inclui um
+adaptador experimental Gemini por API, desativado por padrão; somente a
+reprodução exata dos dois PDFs versionados é elegível. A identidade do
+arquivo inteiro é verificada por SHA-256; o conteúdo enviado é o da
+amostra versionada, não o do upload arbitrário. O nome do arquivo ou uma
+declaração de usuário não bastam. Arquivos não correspondentes seguem
+somente o processamento local.
 
-A integração futura via API visa complementar as detecções para sugerir trechos
-sensíveis; o SafeMask deve validar as sugestões e gerar as tarjas localmente.
-O modelo não deve decidir permissões ou ter acesso direto ao banco, arquivos
-privados ou credenciais.
+A API externa sugere achados; o SafeMask valida e mapeia as sugestões
+às regiões do PDF localmente. O modelo não decide permissões e não
+recebe credenciais de acesso ao banco, diretórios ou documentos reais.
+Uma resposta inválida ou impossível de mapear impede a entrega
+dependente dessa demonstração. Não configurar o adaptador em produção. A comunicação tem prazo total de 20 segundos, uma chamada simultânea por processo, sem redirecionamento, resposta de até 64 KiB. A revisão não permite desmarcar o achado obrigatório; o servidor também ignora tentativas de dispensá-lo.
 
 ## Política de demonstração
 
@@ -25,13 +30,13 @@ privados ou credenciais.
 | Dados fictícios do seed e arquivos de teste do projeto, revisados antes de usar | Dados pessoais ou confidenciais, informações sensíveis de clientes, credenciais, tokens e chaves |
 | Campos e fragmentos mínimos de conteúdo sintético necessários à validação | Envio do banco, log completo, diretório de uploads ou PDFs reais |
 
-O roteiro [Como testar](../como-testar.md) deve usar a demo local hoje. Caso
-Gemini seja habilitado depois, uma requisição envia conteúdo ao provedor externo;
+O roteiro [Como testar](../como-testar.md) deve usar a demo local hoje. Se o modo experimental
+for habilitado, uma requisição envia conteúdo sintético ao provedor externo;
 o processamento não será inteiramente on-premise. O responsável deve revisar o
 payload e destino dos dados antes de liberar chamadas. Nunca usar modalidade
 gratuita para documentos reais, mesmo que o operador pretenda censurá-los depois.
 
-## Requisitos para a integração futura
+## Requisitos e critérios de homologação
 
 1. Chave do serviço no servidor, em segredo de ambiente controlado; sem valor no
    Git, frontend, URL, prints, mensagens ou logs. Rotacionar se houver exposição.
@@ -61,8 +66,8 @@ devem ser revisados no momento da decisão, não inferidos de uma conta gratuita
 ## Aceite a registrar (não realizado nesta revisão)
 
 - [ ] Roteiro e amostras revisados pela equipe: 100% fictícios.
-- [ ] Uso seguro, destino externo, ausência de integração e limitações explicados
+- [ ] Uso seguro, destino externo, modo experimental, ausência de homologação e limitações explicados
   ao professor e participantes.
 - [ ] Logs e payloads de eventual integração inspecionados sem exposição de chaves.
 - [ ] Decisão de proibição de dados reais aprovada e responsável identificado.
-- [ ] Teste da futura API e remoção das informações cobertas documentado (#284).
+- [ ] Teste da API real e remoção das informações cobertas documentado (#284).

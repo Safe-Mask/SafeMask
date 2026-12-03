@@ -1,6 +1,6 @@
 # Como testar o SafeMask em 5 minutos
 
-Roteiro para professores, colegas e avaliadores (trazido do PI-III, CAMPUSCEUB/SafeMask#232). Usa Docker com Compose e exclusivamente dados fictícios. O procedimento foi revisado documentalmente, não executado nesta revisão. Não use banco nem arquivos de produção. Reserve portas livres e um computador ou VM de laboratório.
+Roteiro para professores, colegas e avaliadores (trazido do PI-III, CAMPUSCEUB/SafeMask#232). Usa Docker com Compose e exclusivamente dados fictícios. A execução padrão foi validada anteriormente no CI; reproduzir localmente para o aceite da equipe. Não use banco nem arquivos de produção. Reserve portas livres e um computador ou VM de laboratório.
 
 ## 1. Subir (alguns minutos na primeira vez)
 
@@ -62,9 +62,9 @@ A senha gerada fica somente com os participantes e não deve ser fotografada
 ou anexada ao GitHub. Exemplo de texto criado do zero: “Contrato DEMO-001 —
 Pessoa Exemplo A — referência FICTICIA-001 — e-mail aluno@example.invalid”.
 Para padrões reconhecíveis, use apenas dados sintéticos do seed do projeto,
-não dados de pessoas existentes; nenhum arquivo deve ser enviado para IA
-externa. O Compose usa regex/validadores e OCR (NER opcional não incluído);
-não há integração Gemini no código de referência.
+não dados de pessoas existentes. O Compose padrão usa regex/validadores
+e OCR (NER opcional não incluído), sem chamadas a IA externa. O experimento
+opcional abaixo só aceita as amostras fixas do projeto.
 
 Checklist para a equipe executar e registrar, em ambiente descartável:
 
@@ -75,16 +75,75 @@ Checklist para a equipe executar e registrar, em ambiente descartável:
 | Upload em lote | PDFs fictícios com status individual; arquivo inválido recusado sem interromper os demais (#283) |
 | Reinício em laboratório | lote pendente retoma o mesmo registro (#282); nunca forçar interrupção em produção |
 | Dashboard | filtrar por equipe/período e exportar CSV/PDF |
-| PDF digitalizado fictício | OCR encontra padrões; sem OCR, falha clara e sem entrega insegura |
+| PDF exclusivamente digitalizado fictício | OCR encontra padrões da amostra; sem OCR, interromper o ensaio |
 | Membro, supervisor, líder | permissões respeitam a equipe e o nível do documento |
 | Auditoria | registra ações e recusas da equipe |
 | Conteúdo tarjado | comparar visualmente; testar extração de texto e ausência de dados que deveriam ser ocultos (#284) |
-| Gemini | não demonstrar como implementado; validação específica futura (#86, #284) |
+| Gemini | modo experimental: não demonstrar como homologado sem smoke real e inspeção das tarjas (#86, #284) |
 
 A [entrega de 02/12/2026](validacao/entrega-2026-12-02.md) registra a validação
 local e a revisão publicada do modo empresarial, fila e relatórios.
+A rodada posterior foi ensaiada com OCR português real nas amostras
+fixas. A lacuna reproduzida em texto + imagem foi corrigida na
+[rodada híbrida](validacao/rodada-pdfs-e-isolamento-2026-12-02.md):
+inspecionar a prévia, tarjas e parcial em ambas as regiões. Tesseract
+português é necessário também para páginas pesquisáveis com imagens
+(inclusive logotipos). Cada execução do OCR tem prazo de 30 segundos. Se OCR ou mapeamento falhar, interromper; não
+usar apenas extração de texto como prova. Arquivos gerados anteriormente
+não se tornam seguros pela atualização do scanner.
 Anote data, commit, ambiente, resultado e evidência sem tokens/segredos.
 Em caso de falha, interrompa a apresentação da funcionalidade e registre a
 pendência; não apresente como concluída. Veja a
 [decisão de uso seguro do Gemini](decisoes/uso-seguro-gemini.md) e o
 [plano de servidor](../PLANO_SERVIDOR.md).
+
+
+## 6. Gemini experimental: somente em laboratório e com autorização
+
+O roteiro acima **não precisa de Gemini**. Não habilite no Render, em
+produção ou em instalação com dados reais. Com as dependências do backend
+instaladas (veja o README), use uma pasta e banco de laboratório.
+
+1. Revise os PDFs fixos em `backend/scanner/fixtures/` e confirme que a
+   equipe concorda com o envio dessas amostras fictícias à API externa.
+2. Configure no ambiente privado do processo backend (não em arquivo
+   versionado, frontend ou comando contendo o valor da chave):
+
+   | Variável | Valor |
+   | --- | --- |
+   | `ENVIRONMENT` | `development` ou `test` |
+   | `SAFEMASK_GEMINI_DEMO` | `1` |
+   | `SAFEMASK_GEMINI_CONFIRMAR_DADOS_FICTICIOS` | `SIM` |
+   | `SAFEMASK_GEMINI_MODELO` | ID Gemini efetivamente disponível na conta autorizada |
+   | `GEMINI_API_KEY` | segredo do servidor, obtido e configurado pelo responsável |
+
+3. A partir de `backend/`, o comando abaixo faz uma chamada real ao
+   provedor; execute **somente após aprovação explícita da equipe**, sem
+   transcrever chave ou resposta de conteúdo:
+
+   ```bash
+   python -m scanner.gemini_demo smoke textual
+   python -m scanner.gemini_demo smoke digitalizado
+   ```
+
+   Esse smoke testa HTTP e o contrato da resposta da API, não prova a
+   irrecuperabilidade do PDF. Use a amostra fixa (não reexporte nem edite)
+   e inspecione a análise/upload com o backend de laboratório. Para criar
+   uma cópia sem sobrescrever outro arquivo:
+
+   ```bash
+   python -m scanner.gemini_demo copiar textual /tmp/safemask-ficticio.pdf
+   ```
+
+4. Confirme o mapeamento e a renderização das tarjas, a extração de texto,
+   o PDF escaneado, as versões entregues para cargos distintos, o erro seguro
+   quando quota ou modelo falhar e a ausência de conteúdo/chaves em logs.
+   O achado Gemini obrigatório permanece marcado na revisão, mesmo se o cliente tentar ignorá-lo; o servidor impõe a proteção. O limite de comunicação total é 20 segundos, sem redirecionamentos.
+   Não apresente Gemini como homologado se qualquer etapa falhar. Uma amostra
+   com bytes diferentes usa somente o scanner local.
+5. Desative o modo experimental e remova a credencial do ambiente quando
+   terminar. Não converta esta autorização em permissão para dados reais.
+
+No Compose padrão essas variáveis Gemini não são repassadas; não altere
+uma instalação existente para ativar o experimento. A política de uso está
+em [uso seguro do Gemini](decisoes/uso-seguro-gemini.md).

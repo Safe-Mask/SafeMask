@@ -162,3 +162,63 @@ def test_lixeira_opcional_e_restauracao_no_navegador(pagina, tmp_path):
         item.wait_for(state="detached")
     finally:
         amb.encerrar()
+
+
+def test_upload_responde_404_sem_perder_revisao(pagina, ambiente):
+    """#234: rota indisponível (HTML do proxy), sem tratar como erro de PDF."""
+    page = pagina
+    _entrar(page, ambiente, "lider")
+    pdf = gerar_pdf_texto(["Contrato de teste da interface", "CPF 529.982.247-25"])
+    page.goto(f"{ambiente.telas_url}/frontend/html/documentos/censurar.html")
+    page.set_input_files("#documentInput", {"name": "teste.pdf", "mimeType": "application/pdf", "buffer": pdf})
+    page.click("#censorStartBtn")
+    page.wait_for_selector(".finding-item")
+    page.locator("#teamPicker label", has_text=EQUIPE).click()
+    page.fill("#docTitleInput", "Revisao preservada")
+    page.route("**/documentos/upload", lambda route: route.fulfill(
+        status=404, content_type="text/html", body="<html>Not Found</html>",
+    ))
+    page.click("#saveCensoredDocBtn")
+    page.wait_for_selector("#reviewFeedback", state="visible")
+    assert "Rota de upload indisponível (404)" in page.inner_text("#reviewFeedback")
+    assert page.input_value("#docTitleInput") == "Revisao preservada"
+    assert page.locator(".finding-item").count() == 1
+    assert page.is_visible("#saveCensoredDocBtn")
+    assert "censurar.html" in page.url
+
+
+def test_upload_nao_redireciona_em_resposta_sem_documento(pagina, ambiente):
+    """Um 2xx incorreto não confirma persistência nem entrega."""
+    page = pagina
+    _entrar(page, ambiente, "lider")
+    page.goto(f"{ambiente.telas_url}/frontend/html/documentos/censurar.html")
+    pdf = gerar_pdf_texto(["Contrato de teste da interface", "CPF 529.982.247-25"])
+    page.set_input_files("#documentInput", {"name": "teste.pdf", "mimeType": "application/pdf", "buffer": pdf})
+    page.click("#censorStartBtn")
+    page.wait_for_selector(".finding-item")
+    page.locator("#teamPicker label", has_text=EQUIPE).click()
+    page.route("**/documentos/upload", lambda route: route.fulfill(status=200, json={}))
+    page.click("#saveCensoredDocBtn")
+    page.wait_for_selector("#reviewFeedback", state="visible", timeout=4000)
+    assert "Resposta de upload inválida" in page.inner_text("#reviewFeedback")
+    assert "censurar.html" in page.url
+
+def test_revisao_achado_obrigatorio_nao_pode_ser_desmarcado(pagina, ambiente):
+    page = pagina
+    _entrar(page, ambiente, "lider")
+    def analise(route):
+        dados = route.fetch().json()
+        dados["achados"][0]["obrigatorio"] = True
+        route.fulfill(json=dados)
+
+    page.route("**/documentos/analisar", analise)
+    page.goto(f"{ambiente.telas_url}/frontend/html/documentos/censurar.html")
+    pdf = gerar_pdf_texto(["Contrato ficticio de teste", "CPF 529.982.247-25"])
+    page.set_input_files("#documentInput", {"name": "teste.pdf", "mimeType": "application/pdf", "buffer": pdf})
+    page.click("#censorStartBtn")
+    page.wait_for_selector(".finding-item")
+    caixa = page.locator(".finding-item input")
+    assert caixa.is_checked() and caixa.is_disabled()
+    caixa.evaluate("(el) => { el.checked = false; el.dispatchEvent(new Event('change', {bubbles:true})); }")
+    assert caixa.is_checked()
+    assert page.inner_text("#findingsCount") == "1 de 1 marcados"

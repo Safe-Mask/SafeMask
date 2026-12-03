@@ -32,12 +32,13 @@ from app.schemas.equipe import (
 router = APIRouter(prefix="/equipes", tags=["Equipes"])
 
 
-def _current_team_ids(db: Session, user_id: int) -> list[int]:
+def _current_team_ids(db: Session, user_id: int, organizacao_id: int) -> list[int]:
     return [
         row.team_id
         for row in (
             db.query(UsuarioEquipe.team_id)
-            .filter(UsuarioEquipe.user_id == user_id)
+            .join(Equipe, Equipe.team_id == UsuarioEquipe.team_id)
+            .filter(UsuarioEquipe.user_id == user_id, Equipe.organizacao_id == organizacao_id)
             .distinct()
             .all()
         )
@@ -137,7 +138,7 @@ def _load_team_detail(db: Session, current_user: Usuario, team_id: int):
         )
         .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
         .join(Cargo, Cargo.cargo_id == UsuarioEquipe.cargo_id)
-        .filter(UsuarioEquipe.team_id == team_id)
+        .filter(UsuarioEquipe.team_id == team_id, Usuario.organizacao_id == team_row.organizacao_id)
         .order_by(Cargo.nivel.desc(), Usuario.nome)
         .all()
     )
@@ -158,7 +159,8 @@ def _load_team_detail(db: Session, current_user: Usuario, team_id: int):
         .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
         .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
         .join(Cargo, Cargo.cargo_id == UsuarioEquipe.cargo_id)
-        .filter(UsuarioEquipe.team_id == team_id, Documento.ativo.is_(True))
+        .filter(UsuarioEquipe.team_id == team_id, Documento.ativo.is_(True),
+                Usuario.organizacao_id == team_row.organizacao_id)
         .order_by(Documento.criado_em.desc(), Documento.doc_id.desc())
         .all()
     )
@@ -166,7 +168,9 @@ def _load_team_detail(db: Session, current_user: Usuario, team_id: int):
     documentos = (
         db.query(func.count(func.distinct(Documento.doc_id)))
         .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
-        .filter(UsuarioEquipe.team_id == team_id, Documento.ativo.is_(True))
+        .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
+        .filter(UsuarioEquipe.team_id == team_id, Documento.ativo.is_(True),
+                Usuario.organizacao_id == team_row.organizacao_id)
         .scalar()
         or 0
     )
@@ -225,6 +229,7 @@ def get_equipes_overview(
     # usuario_equipe por equipe, e a contagem sobre essa juncao dava sempre 1
     # membro e so os documentos do proprio usuario. Os totais sao contados
     # por equipe, abaixo, com o mesmo criterio da pagina de detalhe.
+    organizacao_id = tenancy.exigir_organizacao(current_user)
     team_rows = (
         db.query(
             Equipe.team_id,
@@ -233,7 +238,7 @@ def get_equipes_overview(
             Equipe.criado_em,
         )
         .join(UsuarioEquipe, UsuarioEquipe.team_id == Equipe.team_id)
-        .filter(UsuarioEquipe.user_id == current_user.user_id)
+        .filter(UsuarioEquipe.user_id == current_user.user_id, Equipe.organizacao_id == organizacao_id)
         .group_by(Equipe.team_id, Equipe.nome, Equipe.descricao, Equipe.criado_em)
         .all()
     )
@@ -254,7 +259,7 @@ def get_equipes_overview(
             )
             .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
             .join(Cargo, Cargo.cargo_id == UsuarioEquipe.cargo_id)
-            .filter(UsuarioEquipe.team_id == row.team_id)
+            .filter(UsuarioEquipe.team_id == row.team_id, Usuario.organizacao_id == organizacao_id)
             .order_by(Cargo.nivel.desc(), Usuario.nome)
             .all()
         )
@@ -273,7 +278,9 @@ def get_equipes_overview(
         total_documentos = (
             db.query(func.count(func.distinct(Documento.doc_id)))
             .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
-            .filter(UsuarioEquipe.team_id == row.team_id, Documento.ativo.is_(True))
+            .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
+            .filter(UsuarioEquipe.team_id == row.team_id, Documento.ativo.is_(True),
+                    Usuario.organizacao_id == organizacao_id)
             .scalar()
         )
 
@@ -318,8 +325,8 @@ def get_form_data(
         db: Session = Depends(get_db),
         current_user: Usuario = Depends(get_current_user)
     ):
-    team_ids = _current_team_ids(db, current_user.user_id)
     organizacao_id = tenancy.exigir_organizacao(current_user)
+    team_ids = _current_team_ids(db, current_user.user_id, organizacao_id)
     normalized_query = query.strip()
 
     suggested_members = []
@@ -332,7 +339,7 @@ def get_form_data(
                 func.count(func.distinct(UsuarioEquipe.team_id)).label("equipes_compartilhadas"),
             )
             .join(UsuarioEquipe, UsuarioEquipe.user_id == Usuario.user_id)
-            .filter(Usuario.user_id != current_user.user_id)
+            .filter(Usuario.user_id != current_user.user_id, Usuario.organizacao_id == organizacao_id)
             .filter(UsuarioEquipe.team_id.in_(team_ids))
             .group_by(Usuario.user_id, Usuario.nome, Usuario.email)
             .order_by(desc("equipes_compartilhadas"), Usuario.nome)
@@ -528,21 +535,28 @@ def _exigir_lider(
     return vinculo
 
 
-def _vinculo_na_equipe(db: Session, user_id: int, team_id: int) -> UsuarioEquipe | None:
+def _vinculo_na_equipe(db: Session, user_id: int, team_id: int, organizacao_id: int) -> UsuarioEquipe | None:
     return (
         db.query(UsuarioEquipe)
-        .filter(UsuarioEquipe.team_id == team_id, UsuarioEquipe.user_id == user_id)
+        .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
+        .join(Equipe, Equipe.team_id == UsuarioEquipe.team_id)
+        .filter(UsuarioEquipe.team_id == team_id, UsuarioEquipe.user_id == user_id,
+                Usuario.organizacao_id == organizacao_id, Equipe.organizacao_id == organizacao_id)
         .first()
     )
 
 
-def _outros_lideres(db: Session, team_id: int, user_id: int, cargo_lider: Cargo) -> int:
+def _outros_lideres(db: Session, team_id: int, user_id: int, cargo_lider: Cargo, organizacao_id: int) -> int:
     return (
         db.query(func.count(UsuarioEquipe.user_team_id))
+        .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
+        .join(Equipe, Equipe.team_id == UsuarioEquipe.team_id)
         .filter(
             UsuarioEquipe.team_id == team_id,
             UsuarioEquipe.user_id != user_id,
             UsuarioEquipe.cargo_id == cargo_lider.cargo_id,
+            Usuario.organizacao_id == organizacao_id,
+            Equipe.organizacao_id == organizacao_id,
         )
         .scalar()
         or 0
@@ -592,7 +606,7 @@ def adicionar_membro(
             detail="Não existe usuário com este e-mail na sua organização.",
         )
 
-    if _vinculo_na_equipe(db, usuario.user_id, team_id):
+    if _vinculo_na_equipe(db, usuario.user_id, team_id, current_user.organizacao_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Este usuário já faz parte da equipe.")
 
     db.add(UsuarioEquipe(user_id=usuario.user_id, team_id=team_id, cargo_id=_get_cargo_membro(db).cargo_id))
@@ -630,12 +644,12 @@ def remover_membro(
     # Lido antes do delete: se o lider remover a si mesmo, o objeto some.
     cargo_do_lider = lider.cargo_id
 
-    alvo = _vinculo_na_equipe(db, user_id, team_id)
+    alvo = _vinculo_na_equipe(db, user_id, team_id, current_user.organizacao_id)
     if not alvo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Este usuário não faz parte da equipe.")
 
     cargo_lider = _get_cargo_lider(db)
-    if alvo.cargo_id == cargo_lider.cargo_id and _outros_lideres(db, team_id, user_id, cargo_lider) == 0:
+    if alvo.cargo_id == cargo_lider.cargo_id and _outros_lideres(db, team_id, user_id, cargo_lider, current_user.organizacao_id) == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="A equipe ficaria sem líder. Promova outro membro antes de remover este.",
@@ -688,7 +702,7 @@ def alterar_cargo_membro(
     # evento registra o cargo com que agiu.
     cargo_do_lider = lider.cargo_id
 
-    alvo = _vinculo_na_equipe(db, user_id, team_id)
+    alvo = _vinculo_na_equipe(db, user_id, team_id, current_user.organizacao_id)
     if not alvo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Este usuário não faz parte da equipe.")
 
@@ -703,7 +717,7 @@ def alterar_cargo_membro(
         )
 
     cargo_lider = _get_cargo_lider(db)
-    if alvo.cargo_id == cargo_lider.cargo_id and _outros_lideres(db, team_id, user_id, cargo_lider) == 0:
+    if alvo.cargo_id == cargo_lider.cargo_id and _outros_lideres(db, team_id, user_id, cargo_lider, current_user.organizacao_id) == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="A equipe ficaria sem líder. Promova outro membro a líder antes.",

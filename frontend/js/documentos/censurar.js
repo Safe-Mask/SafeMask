@@ -286,7 +286,8 @@ function hideReviewFeedback() {
     reviewFeedback.textContent = '';
 }
 
-function mensagemPorStatus(status) {
+function mensagemPorStatus(status, operacao = 'upload') {
+    if (status === 404) return `Rota de ${operacao} indisponível (404). Confira a versão da API com o responsável.`;
     if (status === 413) return 'Arquivo muito grande para o limite do servidor.';
     if (status === 503) return 'Serviço indisponível no servidor. Tente mais tarde.';
     return 'Erro ao processar documento.';
@@ -371,12 +372,17 @@ async function startUpload() {
             return;
         }
 
-        const data = await response.json();
+        const data = await response.json().catch(() => null);
 
         if (!response.ok) {
-            const erro = new Error(data.detail || mensagemPorStatus(response.status));
-            erro.recusado = response.status < 500;
+            const detalhe = typeof data?.detail === 'string' ? data.detail : '';
+            const erro = new Error(response.status === 404 ? mensagemPorStatus(404)
+                : (detalhe || mensagemPorStatus(response.status)));
+            erro.recusado = response.status < 500 && response.status !== 404;
             throw erro;
+        }
+        if (!Number.isSafeInteger(data?.doc_id) || data.doc_id <= 0) {
+            throw new Error('Resposta de upload inválida. Confira se o documento foi salvo antes de repetir.');
         }
 
         loadingBadgeTeams.classList.add('active');
@@ -511,13 +517,14 @@ function renderAchados() {
     findingsCount.textContent = revisao.analisando ? 'analisando...' : `${marcados} de ${total} marcados`;
     findingsList.innerHTML = revisao.achados
         .map((achado) => {
-            const desmarcado = revisao.ignorados.has(achado.id);
+            const obrigatorio = achado.obrigatorio === true;
+            const desmarcado = !obrigatorio && revisao.ignorados.has(achado.id);
             const vezes = achado.ocorrencias > 1 ? ` · ${achado.ocorrencias} vezes` : '';
             return `
                 <li class="finding-item ${desmarcado ? 'desmarcado' : ''}">
                     <label>
-                        <input type="checkbox" data-achado="${escapeHtml(achado.id)}" aria-label="Tarjar ${escapeHtml(achado.rotulo)} ${escapeHtml(achado.valor_mascarado)}" ${desmarcado ? '' : 'checked'}>
-                        <span class="finding-type">${escapeHtml(achado.rotulo)}</span>
+                        <input type="checkbox" data-achado="${escapeHtml(achado.id)}" aria-label="Tarjar ${escapeHtml(achado.rotulo)} ${escapeHtml(achado.valor_mascarado)}" ${desmarcado ? '' : 'checked'} ${obrigatorio ? 'disabled' : ''}>
+                        <span class="finding-type">${escapeHtml(achado.rotulo)}${obrigatorio ? ' (obrigatório)' : ''}</span>
                         <span class="finding-value">${escapeHtml(achado.valor_mascarado)}</span>
                         <span class="finding-page">pág. ${escapeHtml(achado.pagina)}${vezes}</span>
                     </label>
@@ -561,14 +568,19 @@ async function analisarDocumento() {
             window.location.href = '../auth/login.html';
             return;
         }
-        const data = await response.json().catch(() => ({}));
+        const data = await response.json().catch(() => null);
         if (revisao.arquivo !== arquivo) {
             return; // outro arquivo foi escolhido enquanto este era analisado
         }
         if (!response.ok) {
-            throw new Error(data.detail || mensagemPorStatus(response.status));
+            const detalhe = typeof data?.detail === 'string' ? data.detail : '';
+            throw new Error(response.status === 404 ? mensagemPorStatus(404, 'análise')
+                : (detalhe || mensagemPorStatus(response.status, 'análise')));
         }
-        revisao.achados = data.achados || [];
+        if (!Array.isArray(data?.achados)) {
+            throw new Error('Resposta de análise inválida. Confira a disponibilidade da API.');
+        }
+        revisao.achados = data.achados;
         revisao.limites = data.limites || revisao.limites;
         findingsStatus.textContent = revisao.achados.length
             ? 'Tudo o que está marcado será coberto com tarja.'
@@ -609,7 +621,8 @@ findingsList.addEventListener('change', (event) => {
     if (!caixa) {
         return;
     }
-    if (caixa.checked) {
+    const obrigatorio = revisao.achados.some(a => a.id === caixa.dataset.achado && a.obrigatorio === true);
+    if (caixa.checked || obrigatorio) {
         revisao.ignorados.delete(caixa.dataset.achado);
     } else {
         revisao.ignorados.add(caixa.dataset.achado);

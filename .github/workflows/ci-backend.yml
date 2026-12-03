@@ -57,10 +57,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
+      - name: Instalar OCR em português para os testes de PDF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-por
+
       - name: Lint (ruff)
         run: ruff check app scanner tests
 
       - name: Testes (pytest)
+        env:
+          SAFEMASK_TESTE_OCR_REAL: '1'
         run: python -m pytest -q --cov=app --cov=scanner --cov-report=term
 
       # Cobertura de app/ e scanner/ no resumo da execucao (PI-III #16).

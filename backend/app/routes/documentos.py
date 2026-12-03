@@ -65,6 +65,7 @@ from app.models.log_auditoria import LogAuditoria
 from app.models.usuario import Usuario
 from app.models.usuario_equipe import UsuarioEquipe
 from scanner.coordenadas import ESPACO_PDF
+from scanner.gemini_demo import GeminiDemoIndisponivel
 from scanner.scanner import DocumentScanner, NenhumaMascaraAplicavel, OcrIndisponivel
 
 router = APIRouter(prefix="/documentos", tags=["Documentos"])
@@ -238,6 +239,15 @@ async def upload_documento(
             "trechos_nao_encontrados": resultado.get("trechos_nao_encontrados", 0),
         }
 
+    except GeminiDemoIndisponivel:
+        db.rollback()
+        _remover_saidas_nao_referenciadas(db, novos)
+        emitir_operacional("processar_documento", "erro")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Demonstração Gemini indisponível. Confira a configuração e a cota com o responsável.",
+        ) from None
+
     except OcrIndisponivel as e:
         # Falta de instalacao no servidor, nao defeito do arquivo: o usuario
         # recebe o motivo em vez do "Erro ao processar documento" generico.
@@ -274,6 +284,12 @@ async def analisar_documento(
         caminho.write_bytes(conteudo)
         try:
             achados = get_scanner().detectar_achados(str(caminho))
+        except GeminiDemoIndisponivel:
+            emitir_operacional("analisar_documento", "erro")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Demonstração Gemini indisponível. Confira a configuração e a cota com o responsável.",
+            ) from None
         except OcrIndisponivel as e:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
         except Exception as e:
@@ -291,6 +307,7 @@ async def analisar_documento(
                 "pagina": a["pagina"],
                 "valor_mascarado": revisao.mascarar(a["valor"], a["tipo"], sobreposto=a.get("sobreposto", False)),
                 "ocorrencias": a["ocorrencias"],
+                **({"obrigatorio": True} if a.get("obrigatorio") else {}),
             }
             for a in achados
         ],

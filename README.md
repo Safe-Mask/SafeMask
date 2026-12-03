@@ -125,27 +125,42 @@ SafeMask/
 
 ## Escopo da entrega e Gemini
 
-**Estado da revisão (main `ff83ca1`, 02/12/2026):** o scanner existente usa padrões
-(regex), validadores e OCR Tesseract em português; NER local é opcional quando
-pesos e dependências estão instalados. O Compose padrão não inclui NER.
-O repositório não contém um cliente Gemini, SDK Gemini, rota de integração ou
-variável de configuração Gemini implementada. Portanto, a demonstração atual é
-local e não valida chamada à API Gemini.
+**Detecção local:** o scanner usa regex, validadores
+e OCR Tesseract; NER local é opcional quando pesos e dependências estão
+instalados. O Compose padrão não inclui NER nem chamadas externas.
 
-**Direção do MVP:** avaliar a integração por API (issue [#86](https://github.com/Safe-Mask/SafeMask/issues/86)).
-Na modalidade gratuita, somente documentos inteiramente fictícios poderão ser
-usados. Antes de habilitar qualquer chamada externa, revisar o provedor,
-credenciais no servidor, tratamento de erros, mapeamento das detecções nas
-páginas e remoção efetiva do conteúdo.
+**Modo experimental:** adaptador experimental Gemini via API (#86),
+desativado por padrão, exclusivo para os dois PDFs fictícios versionados
+do projeto. Fora das amostras exatas, utiliza-se o scanner local, sem
+envio ao provedor. Não habilitar em produção. O serviço exige configuração
+explícita no servidor e credencial autorizada; não há modelos nem chaves
+pré-configurados. O aceite real depende de teste autorizado da API e das
+tarjas; respostas simuladas não comprovam a disponibilidade do provedor.
 
-Veja [decisão de uso seguro do Gemini](documentation/decisoes/uso-seguro-gemini.md)
-para critérios de aceite, limites e condição de uso real. Nunca envie dados
-pessoais, documentos de clientes, segredos ou arquivos reais para a demonstração.
-A recuperação de fila (#282), a interface de lote (#283) e a instalação
-empresarial opcional (#285) foram entregues e validadas na main `ff83ca1`: veja
+Veja a [decisão de uso seguro do Gemini](documentation/decisoes/uso-seguro-gemini.md)
+e o [roteiro da demonstração](documentation/como-testar.md) para instalar,
+configurar e validar em laboratório. Nunca envie dados pessoais, documentos
+de clientes ou segredos para a demonstração.
+
+A recuperação de fila (#282), a interface de lote (#283) e o modo empresarial
+opcional (#285) foram entregues anteriormente: veja o
 [relatório da entrega](documentation/validacao/entrega-2026-12-02.md).
-Criptografia em repouso (#132), integridade antes da entrega (#280) e o aceite
-completo da remoção de dados, incluindo Gemini (#284), ainda estão pendentes.
+Desde a publicação `b14fa70`, há integridade dos novos artefatos e verificação
+do original antes de entregar (ver
+[operação de integridade](documentation/operacao/integridade-documentos.md)).
+A aprovação de desmascaramento é uma condição adicional opcional, sem
+superar o RBAC existente, agora também disponível na tela de descensura
+(ver [API de aprovação](documentation/api/aprovacao-desmascaramento.md)).
+Criptografia em repouso (#132) ainda não é aplicada. O [inventário somente leitura](documentation/operacao/inventario-integridade.md)
+prepara a avaliação do legado (#280). A correção de PDFs híbridos combina
+camada textual e OCR nas páginas com texto e imagens (#88, #284), com
+recusa quando a leitura/mapeamento falha. O telefone em página híbrida
+recebe tarja opaca para prevenir sobreposição de conteúdo; máscaras fixas
+de CPF e e-mail não reproduzem caracteres reais. Os achados obrigatórios
+da amostra Gemini ficam marcados na revisão e também são impostos no servidor.
+Não atesta cobertura geral nem corrige retroativamente documentos processados.
+Remediação do legado e aceite completo da remoção continuam pendentes.
+Veja a [validação da rodada](documentation/validacao/rodada-pdfs-e-isolamento-2026-12-02.md).
 
 ---
 
@@ -494,7 +509,7 @@ controles técnicos existentes; não demonstram, por si só, conformidade legal.
   guardados em arquivos locais. O SHA-256 identifica o original; o campo
   `chave_criptografica` não comprova cifragem. JWT e bcrypt têm outras finalidades.
 - **Retenção da trilha de auditoria (implementada, #99)**: os registros de quem fez o quê
-  ficam guardados por um prazo configurável (padrão 365 dias, mínimo legal de 180) e
+  ficam guardados por um prazo configurável (padrão 365 dias, piso técnico de 180) e
   depois são apagados automaticamente. A retenção dos documentos e dos demais dados
   ainda não tem prazo automático.
 - Consentimento, retenção dos demais dados, direitos do titular, portabilidade, segurança de

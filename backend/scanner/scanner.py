@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from scanner.coordenadas import (
     para_pixels,
     para_pontos,
 )
+from scanner.gemini_demo import achados_para_arquivo, achados_para_hash
 from scanner.patterns import (
     CARTAO_PATTERN,
     CEP_PATTERN,
@@ -73,8 +75,8 @@ class OcrIndisponivel(RuntimeError):
 def _ocr(imagem):
     """Texto e posicoes das palavras; erro de instalacao vira OcrIndisponivel."""
     try:
-        texto = pytesseract.image_to_string(imagem, lang='por')
-        dados = pytesseract.image_to_data(imagem, lang='por', output_type=pytesseract.Output.DICT)
+        texto = pytesseract.image_to_string(imagem, lang='por', timeout=30)
+        dados = pytesseract.image_to_data(imagem, lang='por', output_type=pytesseract.Output.DICT, timeout=30)
     except pytesseract.TesseractNotFoundError as exc:
         raise OcrIndisponivel(
             "Este PDF parece ser um documento escaneado (imagem) e precisa de "
@@ -89,6 +91,8 @@ def _ocr(imagem):
             "reconhecimento de texto (OCR), mas o idioma português do Tesseract "
             "não está instalado no servidor."
         ) from exc
+    except RuntimeError:
+        raise OcrIndisponivel("O OCR não pôde concluir o reconhecimento no prazo previsto.") from None
     # As duas chamadas do Tesseract devem descrever os mesmos tokens; uma
     # leitura sem posicoes correspondentes nao permite provar cobertura.
     if " ".join(texto.split()) != _texto_ocr(dados):
@@ -344,39 +348,136 @@ class DocumentScanner:
 
         self.regex_config = configuracoes_regex()
 
+    @staticmethod
+    def _localizar_ocorrencias(page, valor, usando_ocr, ocr_data, texto_pagina,
+                               tamanho_raster=None, flexivel=False):
+        """Encontra e valida todas as caixas numa fonte de leitura."""
+        espaco = ESPACO_PIXEL if usando_ocr else ESPACO_PDF
+        if usando_ocr:
+            ocorrencias = _ocorrencias_ocr(valor, ocr_data)
+        else:
+            padrao = r"\s+".join(re.escape(p) for p in valor.split()) if flexivel else re.escape(valor)
+            ocorrencias = [
+                [[res["x0"], res["top"], res["x1"], res["bottom"]]]
+                for res in page.search(padrao)
+            ]
+        esperadas = _contagem_texto(texto_pagina, valor) if texto_pagina is not None else None
+        if esperadas is not None and len(ocorrencias) != esperadas:
+            raise NenhumaMascaraAplicavel("Nao foi possivel mapear todas as ocorrencias.")
+        limites = _limites_pagina(page)
+        if any(not ocorrencia for ocorrencia in ocorrencias) or any(
+            _caixa_visivel(c, espaco, limites, tamanho_raster) is None
+            for ocorrencia in ocorrencias for c in ocorrencia
+        ):
+            raise NenhumaMascaraAplicavel("Uma ou mais caixas dos achados sao invalidas.")
+        return ocorrencias
+
+    @staticmethod
+    def _persistir_caixas(db, doc_id, page_num, valor, tipo, nivel, caixas):
+        valor_hash = bcrypt.hashpw(valor.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+        for coord, espaco in caixas:
+            db.add(DadoSensivel(
+                doc_id=doc_id, tipo_entidade=tipo, conteudo_hash=valor_hash,
+                pagina=page_num, coordenadas=[round(float(v), 3) for v in coord],
+                espaco_coordenadas=espaco, nivel_requerido=nivel,
+            ))
+
     def _salvar_dado(self, db, doc_id, page, page_num, texto_secreto, entity_type, level,
                       usando_ocr=False, ocr_data=None, texto_pagina=None, tamanho_raster=None):
         """Persiste todas as caixas; cobertura incompleta impede gerar o PDF."""
         espaco = ESPACO_PIXEL if usando_ocr else ESPACO_PDF
-        if usando_ocr:
-            ocorrencias = _ocorrencias_ocr(texto_secreto, ocr_data)
-        else:
-            ocorrencias = [
-                [[res["x0"], res["top"], res["x1"], res["bottom"]]]
-                for res in page.search(re.escape(texto_secreto))
-            ]
-        esperadas = _contagem_texto(texto_pagina, texto_secreto) if texto_pagina is not None else None
-        # Uma marca manual pode aparecer em outras paginas. So o trecho
-        # realmente ausente pode ser pulado; se detectado, deve ser mapeado.
-        if entity_type == TIPO_MANUAL and esperadas == 0 and not ocorrencias:
-            return 0, []
-        if not ocorrencias or (esperadas is not None and len(ocorrencias) != esperadas):
+        ocorrencias = self._localizar_ocorrencias(
+            page, texto_secreto, usando_ocr, ocr_data, texto_pagina, tamanho_raster,
+        )
+        if not ocorrencias:
+            if entity_type == TIPO_MANUAL and texto_pagina is not None:
+                return 0, []
             raise NenhumaMascaraAplicavel("Nao foi possivel mapear todas as ocorrencias.")
         coordenadas = [c for ocorrencia in ocorrencias for c in ocorrencia]
-        limites = _limites_pagina(page)
-        if any(not ocorrencia for ocorrencia in ocorrencias) or any(
-            _caixa_visivel(c, espaco, limites, tamanho_raster) is None for c in coordenadas
-        ):
-            raise NenhumaMascaraAplicavel("Uma ou mais caixas dos achados sao invalidas.")
-        # Somente depois de validar todas as ocorrencias, gravamos suas caixas.
-        valor_hash = bcrypt.hashpw(texto_secreto.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
-        for coord in coordenadas:
-            db.add(DadoSensivel(
-                doc_id=doc_id, tipo_entidade=entity_type, conteudo_hash=valor_hash,
-                pagina=page_num, coordenadas=[round(float(v), 3) for v in coord],
-                espaco_coordenadas=espaco, nivel_requerido=level,
-            ))
+        self._persistir_caixas(db, doc_id, page_num, texto_secreto, entity_type, level,
+                               [(c, espaco) for c in coordenadas])
         return len(coordenadas), coordenadas
+
+    @staticmethod
+    def _leituras_pagina(page, texto, img_pagina=None):
+        """Texto pesquisável e OCR visual são complementares em páginas mistas.
+
+        Cada leitura conserva o próprio espaço de coordenadas. O caminho de
+        texto puro ou de digitalizado puro continua sendo o anterior.
+        """
+        hibrida = bool(texto and texto.strip() and page.images)
+        if hibrida or not texto or len(texto.strip()) < 20:
+            raster = img_pagina if img_pagina is not None else page.to_image(resolution=150)
+            texto_ocr, dados = _ocr(raster.original)
+            if hibrida:
+                if not texto_ocr.strip():
+                    raise NenhumaMascaraAplicavel("OCR sem texto em pagina hibrida.")
+                return [(texto, None), (texto_ocr, dados)], raster
+            return [(texto_ocr, dados)], raster
+        return [(texto, None)], img_pagina
+
+    def _mapear_hibrido(self, page, raster, valor, leituras):
+        """Une caixas. Só remove OCR redundante se a tarja PDF já cobre tudo."""
+        tamanho = raster.original.size
+        texto_pdf, _ = leituras[0]
+        texto_ocr, dados = leituras[1]
+        pdf = self._localizar_ocorrencias(page, valor, False, None, texto_pdf, tamanho, flexivel=True)
+        ocr = self._localizar_ocorrencias(page, valor, True, dados, texto_ocr, tamanho)
+        caixas = [(c, ESPACO_PDF) for oc in pdf for c in oc]
+        # A área realmente pintada, com a margem protetora, não uma
+        # aproximação por igualdade de texto ou simples interseção.
+        coberturas = [self._limites_caixa_pil(raster, c, ESPACO_PDF) for c, _ in caixas]
+        ocorrencias = len(pdf)
+        for oc in ocr:
+            regioes = [self._limites_caixa_pil(raster, c, ESPACO_PIXEL) for c in oc]
+            redundante = any(
+                all(a <= x0 and b <= y0 and c >= x1 and d >= y1 for x0, y0, x1, y1 in regioes)
+                for a, b, c, d in coberturas
+            )
+            if not redundante:
+                ocorrencias += 1
+                caixas.extend((c, ESPACO_PIXEL) for c in oc)
+        return ocorrencias, caixas
+
+    def _salvar_achado(self, db, doc_id, page, page_num, valor, tipo, nivel, leituras, raster):
+        if len(leituras) == 1:
+            texto, dados = leituras[0]
+            usando_ocr = dados is not None
+            count, coords = self._salvar_dado(
+                db, doc_id, page, page_num, valor, tipo, nivel,
+                usando_ocr, dados, texto_pagina=texto, tamanho_raster=raster.original.size,
+            )
+            return count, [(c, ESPACO_PIXEL if usando_ocr else ESPACO_PDF) for c in coords]
+        _, caixas = self._mapear_hibrido(page, raster, valor, leituras)
+        if not caixas:
+            if tipo == TIPO_MANUAL:
+                return 0, []
+            raise NenhumaMascaraAplicavel("Nao foi possivel mapear achado hibrido.")
+        self._persistir_caixas(db, doc_id, page_num, valor, tipo, nivel, caixas)
+        return len(caixas), caixas
+
+    def _achados_leituras(self, leituras, page_num, hash_arquivo=None):
+        """Identidade de revisão única por tipo e valor (não por detector)."""
+        if len(leituras) == 1:
+            return self._achados_da_pagina(leituras[0][0], page_num)
+        # IDs estáveis mesmo se o OCR reconhecer valores em ordem diferente
+        # entre prévia e upload. A chave com domínio próprio evita expor
+        # hashes adivinháveis de dados pessoais; o arquivo limita o replay.
+        from app.core.security import SECRET_KEY
+
+        chave_id = hmac.digest(SECRET_KEY.encode(), b"safemask/revisao/hibrido/v1", "sha256")
+        achados = []
+        vistos = set()
+        for texto, _ in leituras:
+            for _, tipo, valor in self._achados_da_pagina(texto, page_num):
+                chave = tipo, " ".join(valor.split())
+                if chave in vistos:
+                    continue
+                vistos.add(chave)
+                mensagem = json.dumps([hash_arquivo, page_num, *chave], ensure_ascii=False).encode()
+                ident = f"p{page_num}-H-{hmac.digest(chave_id, mensagem, 'sha256').hex()[:24]}"
+                achados.append((ident, tipo, valor))
+        return achados
 
     @staticmethod
     def _limites_caixa_pil(img_pagina, coord, espaco, margem=2):
@@ -561,39 +662,41 @@ class DocumentScanner:
         sensitive_count = 0
         cpf_censored_count = 0
         paginas_para_pdf = []
+        achados_gemini = achados_para_hash(file_hash)
 
         with pdfplumber.open(file_path) as pdf:
             for page_num, page in enumerate(pdf.pages):
                 texto = page.extract_text()
                 img_pagina = page.to_image(resolution=150)
 
-                usando_ocr = False
-                ocr_data = None
-
-                if not texto or len(texto.strip()) < 20:
+                if not texto or len(texto.strip()) < 20 or page.images:
                     emitir_operacional("iniciar_ocr", doc_id=novo_doc.doc_id)
-                    usando_ocr = True
-                    texto, ocr_data = _ocr(img_pagina.original)
-
-                if not texto:
+                leituras, _ = self._leituras_pagina(page, texto, img_pagina)
+                hibrida = len(leituras) > 1
+                achados_demo_pagina = achados_gemini if page_num == 0 else []
+                if not any(t for t, _ in leituras):
+                    if achados_demo_pagina:
+                        raise NenhumaMascaraAplicavel("Alvo da amostra Gemini sem texto mapeável.")
                     paginas_para_pdf.append(img_pagina.original.convert("RGB"))
                     continue
 
                 segredos_encontrados = []
                 tarjas = []
 
-                for achado_id, tipo, segredo in self._achados_da_pagina(texto, page_num):
+                achados_pagina = self._achados_leituras(leituras, page_num, file_hash) + achados_demo_pagina
+                for achado_id, tipo, segredo in achados_pagina:
                     # Desmarcado na revisao: nao e tarjado nem gravado, mas
                     # continua fora do texto enviado ao NER.
                     segredos_encontrados.append(segredo)
-                    if achado_id in ignorar:
+                    obrigatorio_demo = (achado_id, tipo, segredo) in achados_demo_pagina
+                    if achado_id in ignorar and not obrigatorio_demo:
                         ignorados += 1
                         continue
-                    count, coords = self._salvar_dado(
+                    nivel = (MAPA_ENTIDADES_NER[tipo][0] if obrigatorio_demo
+                             else self.regex_config[tipo]['level'])
+                    count, coords = self._salvar_achado(
                         db, novo_doc.doc_id, page, page_num,
-                        segredo, tipo, niveis.get(tipo, self.regex_config[tipo]['level']),
-                        usando_ocr, ocr_data, texto_pagina=texto,
-                        tamanho_raster=img_pagina.original.size,
+                        segredo, tipo, niveis.get(tipo, nivel), leituras, img_pagina,
                     )
                     sensitive_count += count
                     cpf_censored_count = increment_cpf_count(
@@ -611,87 +714,57 @@ class DocumentScanner:
                         if tipo == "EMAIL"
                         else None
                     )
-                    espaco = ESPACO_PIXEL if usando_ocr else ESPACO_PDF
-                    tarjas.extend((c, espaco, structured_mask, achado_id) for c in coords)
+                    # Em duas fontes, uma máscara que repinta caracteres
+                    # reais pode sobrepor outra região protegida. Use opacidade.
+                    if hibrida and structured_mask and any(c.isalnum() for c in structured_mask):
+                        structured_mask = None
+                    tarjas.extend((c, espaco, structured_mask, achado_id) for c, espaco in coords)
 
                 # Trechos acrescentados na revisao: cobertos onde aparecerem,
                 # com o nivel mais alto da politica (so o lider ve na parcial).
                 for trecho in trechos_extras:
-                    count, coords = self._salvar_dado(
+                    count, coords = self._salvar_achado(
                         db, novo_doc.doc_id, page, page_num,
-                        trecho, TIPO_MANUAL, niveis.get(TIPO_MANUAL, NIVEL_MANUAL),
-                        usando_ocr, ocr_data, texto_pagina=texto,
-                        tamanho_raster=img_pagina.original.size,
+                        trecho, TIPO_MANUAL, niveis.get(TIPO_MANUAL, NIVEL_MANUAL), leituras, img_pagina,
                     )
                     if not count:
                         continue
                     trechos_achados.add(trecho)
                     segredos_encontrados.append(trecho)
                     sensitive_count += count
-                    espaco = ESPACO_PIXEL if usando_ocr else ESPACO_PDF
-                    tarjas.extend((c, espaco, None, ("manual", trecho)) for c in coords)
+                    tarjas.extend((c, espaco, None, ("manual", trecho)) for c, espaco in coords)
 
-                texto_limpo = texto
-                for segredo in segredos_encontrados:
-                    texto_limpo = texto_limpo.replace(segredo, " " * len(segredo))
-
-                pedacos_texto = []
-                pedaco_atual = ""
-                for linha in texto_limpo.split('\n'):
-                    if len(pedaco_atual) + len(linha) > 1000:
-                        pedacos_texto.append(pedaco_atual)
-                        pedaco_atual = linha + "\n"
-                    else:
-                        pedaco_atual += linha + "\n"
-                if pedaco_atual:
-                    pedacos_texto.append(pedaco_atual)
-
-                for pedaco in pedacos_texto:
-                    if not self.ia:
-                        continue
-                    entidades_ia = self.ia(pedaco)
-
-                    for ent in entidades_ia:
-                        tipo_ia = ent['entity_group']
-                        inicio = ent['start']
-                        fim = ent['end']
-
-                        while inicio > 0 and pedaco[inicio - 1] not in " \n\t([{":
-                            inicio -= 1
-                        while fim < len(pedaco) and pedaco[fim] not in " \n\t)]}.,;:!?":
-                            fim += 1
-
-                        palavra_exata = pedaco[inicio:fim].strip().strip(".,;:!?()[]")
-
-                        if tipo_ia in MAPA_ENTIDADES_NER and len(palavra_exata) > 2:
-                            nivel, tipo_banco = MAPA_ENTIDADES_NER[tipo_ia]
-                            nivel = niveis.get(tipo_banco, nivel)
-                            if palavra_exata not in segredos_encontrados:
-                                count, coords = self._salvar_dado(
-                                    db, novo_doc.doc_id, page, page_num,
-                                    palavra_exata, tipo_banco, nivel,
-                                    usando_ocr, ocr_data, texto_pagina=texto,
-                                    tamanho_raster=img_pagina.original.size,
-                                )
-                                sensitive_count += count
-                                segredos_encontrados.append(palavra_exata)
-
-                                espaco = ESPACO_PIXEL if usando_ocr else ESPACO_PDF
-                                tarjas.extend(
-                                    (c, espaco, EMAIL_MASK if tipo_banco == "EMAIL" else None,
-                                     ("ner", tipo_banco, palavra_exata))
-                                    for c in coords
-                                )
+                # NER percorre cada leitura. Achados de uma fonte também
+                # são mapeados nas ocorrências exatas na outra fonte.
+                # Cada leitura deve classificar de forma independente. Quando
+                # discordarem, preserve ambas as políticas para que a parcial
+                # continue protegendo o dado pelo nível mais restritivo.
+                segredos_base = list(segredos_encontrados)
+                valores_base = {" ".join(v.split()) for v in segredos_base}
+                ner_vistos = set()
+                for texto, _ in leituras:
+                    for tipo_banco, nivel, palavra_exata in self._achados_ner(texto, segredos_base):
+                        valor = " ".join(palavra_exata.split())
+                        chave = (tipo_banco, valor)
+                        if valor in valores_base or chave in ner_vistos:
+                            continue
+                        ner_vistos.add(chave)
+                        nivel = niveis.get(tipo_banco, nivel)
+                        count, coords = self._salvar_achado(
+                            db, novo_doc.doc_id, page, page_num,
+                            palavra_exata, tipo_banco, nivel, leituras, img_pagina,
+                        )
+                        sensitive_count += count
+                        segredos_encontrados.append(palavra_exata)
+                        tarjas.extend(
+                            (c, espaco, EMAIL_MASK if tipo_banco == "EMAIL" else None,
+                             ("ner", tipo_banco, palavra_exata))
+                            for c, espaco in coords
+                        )
 
                 self._desenhar_tarjas_pagina(img_pagina, tarjas)
-                if usando_ocr:
-                    paginas_para_pdf.append(img_pagina.original.convert("RGB"))
-                else:
-                    # `annotated` e a copia do raster feita por `to_image()` ANTES
-                    # de `_desenhar_caixa_pil` pintar as tarjas em `original`:
-                    # salvar dela entregava o PDF sem nenhuma tarja em paginas
-                    # com camada de texto. Salvar `original` preserva as tarjas.
-                    paginas_para_pdf.append(img_pagina.original.convert("RGB"))
+                # Salvar original do raster, já pintado, nunca annotated.
+                paginas_para_pdf.append(img_pagina.original.convert("RGB"))
 
         emitir_operacional("concluir_deteccao", doc_id=novo_doc.doc_id)
 
@@ -730,6 +803,35 @@ class DocumentScanner:
             "ignorados": ignorados,
             "trechos_nao_encontrados": len(set(trechos_extras) - trechos_achados),
         }
+
+    def _achados_ner(self, texto, segredos_encontrados):
+        if not self.ia:
+            return
+        texto_limpo = texto
+        for segredo in segredos_encontrados:
+            texto_limpo = texto_limpo.replace(segredo, " " * len(segredo))
+        pedacos_texto = []
+        pedaco_atual = ""
+        for linha in texto_limpo.split("\n"):
+            if len(pedaco_atual) + len(linha) > 1000:
+                pedacos_texto.append(pedaco_atual)
+                pedaco_atual = linha + "\n"
+            else:
+                pedaco_atual += linha + "\n"
+        if pedaco_atual:
+            pedacos_texto.append(pedaco_atual)
+        for pedaco in pedacos_texto:
+            for ent in self.ia(pedaco):
+                tipo_ia = ent["entity_group"]
+                inicio, fim = ent["start"], ent["end"]
+                while inicio > 0 and pedaco[inicio - 1] not in " \n\t([{":
+                    inicio -= 1
+                while fim < len(pedaco) and pedaco[fim] not in " \n\t)]}.,;:!?":
+                    fim += 1
+                palavra_exata = pedaco[inicio:fim].strip().strip(".,;:!?()[]")
+                if tipo_ia in MAPA_ENTIDADES_NER and len(palavra_exata) > 2:
+                    nivel, tipo_banco = MAPA_ENTIDADES_NER[tipo_ia]
+                    yield tipo_banco, nivel, palavra_exata
 
     def _achados_da_pagina(self, texto: str, page_num: int) -> list[tuple[str, str, str]]:
         """Dados achados pelos padroes numa pagina, na ordem de deteccao.
@@ -792,20 +894,34 @@ class DocumentScanner:
         mostrar (a rota mascara antes de responder).
         """
         achados = []
+        achados_gemini = achados_para_arquivo(file_path)
+        file_hash = None
         with pdfplumber.open(file_path) as pdf:
             for page_num, page in enumerate(pdf.pages):
                 texto = page.extract_text()
-                usando_ocr, ocr_data = False, None
-                if not texto or len(texto.strip()) < 20:
-                    usando_ocr = True
-                    texto, ocr_data = _ocr(page.to_image(resolution=150).original)
-                if not texto:
+                leituras, raster = self._leituras_pagina(page, texto)
+                hibrida = len(leituras) > 1
+                achados_demo_pagina = achados_gemini if page_num == 0 else []
+                if not any(t for t, _ in leituras):
+                    if achados_demo_pagina:
+                        raise NenhumaMascaraAplicavel("Alvo da amostra Gemini sem texto mapeável.")
                     continue
-                achados_pagina = self._achados_da_pagina(texto, page_num)
-                sobrepostos = self._achados_sobrepostos(texto, achados_pagina)
+                if hibrida and file_hash is None:
+                    with open(file_path, "rb") as origem:
+                        file_hash = hashlib.file_digest(origem, "sha256").hexdigest()
+                achados_pagina = self._achados_leituras(leituras, page_num, file_hash) + achados_demo_pagina
+                sobrepostos = set().union(*(
+                    self._achados_sobrepostos(t, achados_pagina) for t, _ in leituras
+                ))
                 for achado_id, tipo, valor in achados_pagina:
-                    ocorrencias = self._contar_ocorrencias(page, valor, usando_ocr, ocr_data)
-                    if not ocorrencias or ocorrencias != _contagem_texto(texto, valor):
+                    if hibrida:
+                        ocorrencias, _ = self._mapear_hibrido(page, raster, valor, leituras)
+                    else:
+                        texto, dados = leituras[0]
+                        ocorrencias = self._contar_ocorrencias(page, valor, dados is not None, dados)
+                        if ocorrencias != _contagem_texto(texto, valor):
+                            raise NenhumaMascaraAplicavel("Nao foi possivel mapear todas as ocorrencias.")
+                    if not ocorrencias:
                         raise NenhumaMascaraAplicavel("Nao foi possivel mapear todas as ocorrencias.")
                     if ocorrencias:
                         achados.append({
@@ -814,7 +930,8 @@ class DocumentScanner:
                             "pagina": page_num + 1,
                             "valor": valor,
                             "ocorrencias": ocorrencias,
-                            "sobreposto": achado_id in sobrepostos,
+                            "sobreposto": hibrida or achado_id in sobrepostos,
+                            "obrigatorio": (achado_id, tipo, valor) in achados_demo_pagina,
                         })
         return achados
 
