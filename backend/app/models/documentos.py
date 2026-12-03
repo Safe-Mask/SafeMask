@@ -16,6 +16,8 @@ class Documento(Base):
     nivel_seguranca = Column(Integer, nullable=False)
     chave_criptografica = Column(String(255), nullable=False)
     hash_documento = Column(String(255), nullable=False)
+    # Nulo em artefatos legados: nunca preencher a partir de bytes históricos.
+    hash_censurado = Column(String(64), nullable=True)
     criado_em = Column(TIMESTAMP, server_default=func.now())
     caminho_storage = Column(String(500), nullable=False)
     ativo = Column(Boolean, nullable=False, default=True, server_default="true")

@@ -35,6 +35,7 @@ db.commit()
         page.goto(url)
         expect(page.locator("#approvalPanel")).to_be_visible(timeout=5000)
         expect(page.locator("#startRedactionBtn")).to_be_disabled()
+        expect(page.locator("#metaIntegrity")).to_contain_text("Verificado")
         page.select_option("#approvalReason", "verificacao")
         page.get_by_role("button", name="Solicitar aprovação").click()
         expect(page.locator("#approvalRequests")).to_contain_text("Pendente")
@@ -97,6 +98,7 @@ def test_gate_desativado_compatibilidade_e_erros(pagina, tmp_path):
         page.goto(url)
         expect(page.locator("#startRedactionBtn")).to_be_enabled()
         expect(page.locator("#approvalPanel")).to_be_hidden()
+        expect(page.locator("#metaIntegrity")).to_contain_text("Verificado")
 
         # O endpoint de um backend anterior não existe; a UI não inventa
         # autorização, continua usando o caminho histórico, validado na API.
@@ -128,6 +130,7 @@ def test_gate_desativado_compatibilidade_e_erros(pagina, tmp_path):
             expect(page.locator("#approvalRequestForm")).to_be_hidden()
             assert "SIGILO" not in page.locator("#approvalPanel").inner_text()
             assert page.locator("#approvalPanel img").count() == 0
+            expect(page.locator("#metaIntegrity")).to_contain_text("Verificado")
 
         page.unroute(rota, resposta_simulada)
         page.click("#approvalRefresh")

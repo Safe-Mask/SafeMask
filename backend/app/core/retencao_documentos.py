@@ -233,6 +233,9 @@ def _versao_exata(documento, censurados):
         raise ArquivoIndisponivel()
     caminho = censurados / nome
     fingerprint = _hash_arquivo(caminho)
+    esperado = documento.hash_censurado
+    if esperado is not None and (not _sha_valido(esperado) or not hmac.compare_digest(fingerprint, esperado)):
+        raise ArquivoIndisponivel()
     if caminho.stem.lower() == digest and not hmac.compare_digest(fingerprint, digest):
         raise ArquivoIndisponivel()
     return caminho, fingerprint

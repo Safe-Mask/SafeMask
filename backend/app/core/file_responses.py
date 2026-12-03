@@ -30,11 +30,30 @@ CSP_ARQUIVO = (
 MEDIA_TYPE_PDF = "application/pdf"
 
 
+class _RespostaSnapshot(FileResponse):
+    def __init__(self, snapshot, **kwargs):
+        self.snapshot = snapshot
+        super().__init__(**kwargs)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            # Não delegar envio ao servidor por um caminho que pode ser
+            # consumido depois que a resposta limpar sua pasta privada.
+            if "http.response.pathsend" in scope.get("extensions", {}):
+                scope = {**scope, "extensions": {
+                    k: v for k, v in scope["extensions"].items() if k != "http.response.pathsend"
+                }}
+            await super().__call__(scope, receive, send)
+        finally:
+            self.snapshot.fechar()
+
+
 def responder_arquivo(
     caminho: Path,
     nome_para_download: str,
     *,
     inline: bool = False,
+    snapshot=None,
 ) -> FileResponse:
     """Resposta de arquivo com travas contra execucao de conteudo enviado.
 
@@ -43,7 +62,9 @@ def responder_arquivo(
     quem abre a URL direto recebe download, e o preview so funciona porque o
     `<embed>` renderiza sem depender do Content-Disposition.
     """
-    resposta = FileResponse(
+    classe = _RespostaSnapshot if snapshot is not None else FileResponse
+    resposta = classe(
+        **({"snapshot": snapshot} if snapshot is not None else {}),
         path=str(caminho),
         # Forcado em vez dopalpite do mimetypes: um `.pdf` com conteudo
         # arbitrario nunca deve ser servido como `text/html`.

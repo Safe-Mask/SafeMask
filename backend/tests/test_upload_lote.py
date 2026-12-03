@@ -452,3 +452,27 @@ def test_migracao_fila_preserva_classificacao_quando_auditoria_expira(tmp_path, 
     with engine.connect() as conn:
         assert conn.execute(text("SELECT doc_id, fila_lote FROM documentos ORDER BY doc_id")).all() == [(42, 1), (43, 0)]
     engine.dispose()
+
+
+def test_worker_recusa_original_adulterado_antes_do_scanner_com_evento(client, seed, scanner_registrado, monkeypatch):
+    from app.core import fila, logs_operacionais
+    from app.routes import documentos as rotas
+
+    scanner = scanner_registrado([])
+    mensagens = []
+    monkeypatch.setattr(logs_operacionais.logger, "log", lambda nivel, mensagem, **kw: mensagens.append(mensagem))
+    fila.definir_agendador(lambda *args: None)
+    resposta = _lote(client, seed, [("files", ("teste.pdf", CONTEUDO_PDF, "application/pdf"))], monkeypatch)
+    assert resposta.status_code == 202
+    doc_id = resposta.json()["itens"][0]["doc_id"]
+    doc = seed["db"].get(Documento, doc_id)
+    (rotas.ORIGINAIS_DIR / f"{doc.hash_documento}.pdf").write_bytes(b"%PDF-adulterado")
+    rotas.processar_upload_da_fila(doc_id)
+    seed["db"].refresh(doc)
+    assert doc.status_processamento == "ERRO"
+    assert doc.erro_processamento == "original_indisponivel"
+    assert not doc.caminho_storage and doc.hash_censurado is None
+    assert scanner.chamadas == 0
+    assert any('"acao":"integridade_processamento_lote"' in msg and '"motivo":"integridade_invalida"' in msg
+               for msg in mensagens)
+    assert not any("adulterado" in msg for msg in mensagens)

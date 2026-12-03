@@ -21,6 +21,7 @@ from app.database import (
     garantir_schema_documentos,
     garantir_schema_equipes,
     garantir_schema_fila,
+    garantir_schema_integridade,
     garantir_schema_organizacoes,
     garantir_schema_retencao,
 )
@@ -43,7 +44,7 @@ middleware = [
         allow_headers=["Authorization", "Content-Type"],
         # Sem isso o navegador esconde o nome do arquivo nos downloads feitos
         # por fetch (ex.: exportacao da auditoria em CSV).
-        expose_headers=["Content-Disposition"],
+        expose_headers=["Content-Disposition", "X-SafeMask-Integridade"],
     )
 ]
 
@@ -100,6 +101,7 @@ aplicar(
         ("007_fila", garantir_schema_fila),
         ("008_retencao_documentos", garantir_schema_retencao),
         ("009_aprovacoes_desmascaramento", garantir_schema_aprovacoes),
+        ("010_integridade_artefatos", garantir_schema_integridade),
     ],
     preparar=lambda: Base.metadata.create_all(bind=engine),
     finalizar=finalizar_boot,

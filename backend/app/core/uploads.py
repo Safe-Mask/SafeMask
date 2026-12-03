@@ -108,6 +108,8 @@ async def ler_e_validar_upload(file: UploadFile, nome_saida: Path) -> tuple[byte
     qualquer escrita no storage.
     """
     caminho = validar_nome_arquivo(file.filename)
-    conteudo = await file.read()
+    # Não materializar todo o arquivo antes de verificar o limite.
+    # O parser multipart/proxy ainda precisa de seus próprios limites.
+    conteudo = await file.read(MAX_UPLOAD_BYTES + 1)
     validar_conteudo_pdf(conteudo)
     return conteudo, caminho

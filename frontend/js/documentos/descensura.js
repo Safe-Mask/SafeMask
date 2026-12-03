@@ -12,6 +12,7 @@ const metaSize = document.getElementById('metaSize');
 const metaLevel = document.getElementById('metaLevel');
 const metaStatus = document.getElementById('metaStatus');
 const metaOriginal = document.getElementById('metaOriginal');
+const metaIntegrity = document.getElementById('metaIntegrity');
 const approvalPanel = document.getElementById('approvalPanel');
 const approvalStatus = document.getElementById('approvalStatus');
 const approvalError = document.getElementById('approvalError');
@@ -115,6 +116,7 @@ function resetPage(message = 'Selecione um documento permitido para iniciar a de
     metaLevel.textContent = '-';
     metaStatus.textContent = '-';
     metaOriginal.textContent = '-';
+    metaIntegrity.textContent = 'Não informada';
     podeDescensurar = podeOriginal = false;
     approvalMode = 'carregando';
     approvalData = null;
@@ -390,6 +392,11 @@ async function loadDocument() {
             startRedactionBtn.textContent = 'Sem permissão para descensura';
         }
 
+        metaIntegrity.textContent = ({
+            referencia_registrada: 'Referência registrada — ainda não verificada',
+            legado_nao_verificado: 'Legado — não verificado',
+            referencia_invalida: 'Referência inválida',
+        })[documento.integridade_censurado] || 'Não informada';
         await carregarAprovacao();
 
         clearPreviewUrl();
@@ -409,6 +416,9 @@ async function loadDocument() {
             });
 
             if (previewResponse.ok) {
+                const integridade = previewResponse.headers.get('X-SafeMask-Integridade');
+                if (integridade === 'verificado') metaIntegrity.textContent = 'Verificado nesta entrega';
+                else if (integridade === 'legado-nao-verificado') metaIntegrity.textContent = 'Legado — não verificado';
                 const blob = await previewResponse.blob();
                 previewObjectUrl = URL.createObjectURL(blob);
                 docPreviewFrame.onload = () => {

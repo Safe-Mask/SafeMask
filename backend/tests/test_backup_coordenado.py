@@ -106,4 +106,12 @@ def test_ensaio_postgresql_real(monkeypatch):
     assert resultado["login_restaurado"] is True
     assert resultado["isolamento_verificado"] is True
     assert resultado["falhas_verificadas"] is True
+    assert resultado["migracoes_integridade_aprovacao_restauradas"] is True
+    assert resultado["hashes_confiaveis_restaurados"] is True
+    assert resultado["adulteracao_restaurada_recusada"] is True
+    assert resultado["solicitacoes_restauradas"] == 2
+    assert resultado["decisao_recusada_restaurada"] is True
+    assert resultado["aprovacao_restaurada"] is True
+    assert resultado["revogacao_verificada"] is True
+    assert not r.stderr
     assert "CANARIO_FICTICIO_NAO_IMPRIMIR" not in r.stdout + r.stderr

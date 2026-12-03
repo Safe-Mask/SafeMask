@@ -45,31 +45,99 @@ SENHA = 'SenhaFicticiaDoEnsaio-SomenteLocal!'
 
 SEMEAR = APP_COMUM + """
 from app.core.comprovante import gerar_pdf
-from app.models.log_auditoria import LogAuditoria
 with TestClient(app) as c:
     for email in EMAILS:
         resposta = c.post('/auth/cadastro', json={
             'nome': 'Usuário fictício', 'email': email, 'senha_hash': SENHA})
         assert resposta.status_code == 201
-    original = gerar_pdf('Original fictício', [('Teste', ['Somente laboratório'])], 'SafeMask')
-    censurado = gerar_pdf('Censurado fictício', [('Teste', ['Tarja fictícia'])], 'SafeMask')
+    original = gerar_pdf('Original fictício', [('Teste', [
+        'Somente laboratório, CPF fictício 529.982.247-25'])], 'SafeMask')
     digest = hashlib.sha256(original).hexdigest()
-    uploads = Path(os.environ['SAFEMASK_PASTA_UPLOADS'])
-    (uploads/'originais'/f'{digest}.pdf').write_bytes(original)
-    nome = f'{digest}_tarjado.pdf'
-    (uploads/'censurados'/nome).write_bytes(censurado)
     with SessionLocal() as db:
         usuario = db.query(Usuario).filter_by(email=EMAILS[0]).one()
         vinculo = db.query(UsuarioEquipe).filter_by(user_id=usuario.user_id).one()
-        doc = Documento(user_team_id=vinculo.user_team_id, nome_original='ensaio.pdf',
-            extensao='pdf', tamanho_bytes=len(original), nivel_seguranca=1,
-            chave_criptografica='ficticia', hash_documento=digest,
-            caminho_storage=nome, status_processamento='CONCLUIDO', cpf_censurados=0)
-        db.add(doc)
+        team_id = vinculo.team_id
+    login = c.post('/auth/login', json={'email': EMAILS[0], 'senha_hash': SENHA})
+    assert login.status_code == 200
+    headers = {'Authorization': 'Bearer ' + login.json()['access_token']}
+    resposta = c.post('/documentos/upload', headers=headers,
+        files={'file': ('ensaio.pdf', original, 'application/pdf')},
+        data={'titulo': 'ensaio.pdf', 'nivel_seguranca': '1', 'teams': json.dumps([team_id])})
+    assert resposta.status_code == 201
+    assert resposta.json()['hash'] == digest and resposta.json()['status'] == 'CONCLUIDO'
+    with SessionLocal() as db:
+        doc = db.query(Documento).one()
+        uploads = Path(os.environ['SAFEMASK_PASTA_UPLOADS'])
+        censurado = uploads/'censurados'/Path(doc.caminho_storage).name
+        assert doc.hash_documento == digest
+        assert doc.hash_censurado == hashlib.sha256(censurado.read_bytes()).hexdigest()
+"""
+
+# Cadastro público cria outra organização; provisiona apenas o segundo líder
+# fictício no mesmo tenant por ORM, sem alterar os dados de usuários existentes.
+SEMEAR_APROVACOES = APP_COMUM + """
+from app.core.security import hash_senha
+from app.models.log_auditoria import LogAuditoria
+RESPONSAVEL = 'responsavel@empresa.example.com'
+with TestClient(app) as c:
+    with SessionLocal() as db:
+        solicitante = db.query(Usuario).filter_by(email=EMAILS[0]).one()
+        vinculo = db.query(UsuarioEquipe).filter_by(user_id=solicitante.user_id).one()
+        responsavel = Usuario(nome='Responsável fictício', email=RESPONSAVEL,
+            organizacao_id=solicitante.organizacao_id, senha_hash=hash_senha(SENHA))
+        db.add(responsavel)
         db.flush()
-        db.add(LogAuditoria(user_id=usuario.user_id, doc_id=doc.doc_id,
-            acao='upload_documento', ip_origem='127.0.0.1'))
+        db.add(UsuarioEquipe(user_id=responsavel.user_id, team_id=vinculo.team_id,
+                            cargo_id=vinculo.cargo_id))
+        doc_id = db.query(Documento).one().doc_id
+        solicitante_id, responsavel_id = solicitante.user_id, responsavel.user_id
         db.commit()
+    def login(email):
+        r = c.post('/auth/login', json={'email': email, 'senha_hash': SENHA})
+        assert r.status_code == 200
+        return {'Authorization': 'Bearer ' + r.json()['access_token']}
+    quem, decide = login(EMAILS[0]), login(RESPONSAVEL)
+    original = f'/documentos/{doc_id}/original'
+    rota = f'/documentos/{doc_id}/solicitacoes-desmascaramento'
+    def solicitar():
+        r = c.post(rota, headers=quem, json={'versao': 'original', 'motivo': 'verificacao'})
+        assert r.status_code == 201
+        assert r.json()['solicitante_id'] == solicitante_id
+        return r.json()['solicitacao_id']
+    def decidir(sid, acao, headers):
+        return c.post(f'{rota}/{sid}/decisao', headers=headers, json={'acao': acao})
+    assert c.get(original, headers=quem).status_code == 403
+    recusada = solicitar()
+    r = decidir(recusada, 'recusar', decide)
+    assert r.status_code == 200 and r.json()['estado'] == 'recusada'
+    assert r.json()['decisor_id'] == responsavel_id
+    assert c.get(original, headers=quem).status_code == 403
+    aprovada = solicitar()
+    assert decidir(aprovada, 'aprovar', quem).status_code == 403
+    r = decidir(aprovada, 'aprovar', decide)
+    assert r.status_code == 200 and r.json()['estado'] == 'aprovada'
+    assert r.json()['decisor_id'] == responsavel_id
+    assert c.get(original, headers=quem).status_code == 200
+    with SessionLocal() as db:
+        for acao, sid in [('recusar_desmascaramento', recusada), ('aprovar_desmascaramento', aprovada)]:
+            evento = db.query(LogAuditoria).filter_by(doc_id=doc_id, acao=acao,
+                user_id=responsavel_id, detalhe=f'original:{sid}').one()
+            assert evento.resultado == 'sucesso'
+"""
+
+# Examina o ledger sem inicializar a API; o boot não pode preencher registros
+# ausentes e fazer a comparação de uma restauração incompleta passar.
+VALIDAR_MIGRACOES = """
+import psycopg2
+with psycopg2.connect() as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT versao FROM schema_migrations")
+        versoes = {linha[0] for linha in cur.fetchall()}
+        assert {'009_aprovacoes_desmascaramento', '010_integridade_artefatos'} <= versoes
+        cur.execute("SELECT count(*) FROM documentos WHERE hash_censurado IS NOT NULL")
+        assert cur.fetchone()[0] == 1
+        cur.execute("SELECT estado FROM solicitacao_desmascaramento ORDER BY solicitacao_id")
+        assert cur.fetchall() == [('recusada',), ('aprovada',)]
 """
 
 SNAPSHOT = """
@@ -99,15 +167,94 @@ with TestClient(app) as c:
         headers.append({'Authorization': 'Bearer ' + resposta.json()['access_token']})
     with SessionLocal() as db:
         doc = db.query(Documento).one()
-        doc_id, nome, digest = doc.doc_id, doc.caminho_storage, doc.hash_documento
+        doc_id, nome, digest = doc.doc_id, Path(doc.caminho_storage).name, doc.hash_documento
+        hash_censurado = doc.hash_censurado
     uploads = Path(os.environ['SAFEMASK_PASTA_UPLOADS'])
     original = (uploads/'originais'/f'{digest}.pdf').read_bytes()
     assert hashlib.sha256(original).hexdigest() == digest
     censurado = (uploads/'censurados'/nome).read_bytes()
+    assert hashlib.sha256(censurado).hexdigest() == hash_censurado
     rota = f'/documentos/censurados/{doc_id}/arquivo'
     resposta = c.get(rota, headers=headers[0])
     assert resposta.status_code == 200 and resposta.content == censurado
+    assert resposta.headers['X-SafeMask-Integridade'] == 'verificado'
     assert c.get(rota, headers=headers[1]).status_code == 404
+"""
+
+
+VERIFICAR_APROVACOES = APP_COMUM + """
+from app.models.log_auditoria import LogAuditoria
+with TestClient(app) as c:
+    def login(email):
+        r = c.post('/auth/login', json={'email': email, 'senha_hash': SENHA})
+        assert r.status_code == 200
+        return {'Authorization': 'Bearer ' + r.json()['access_token']}
+    quem, decide, externo = login(EMAILS[0]), login('responsavel@empresa.example.com'), login(EMAILS[1])
+    with SessionLocal() as db:
+        doc = db.query(Documento).one()
+        doc_id, digest = doc.doc_id, doc.hash_documento
+        nome = Path(doc.caminho_storage).name
+        hash_censurado = doc.hash_censurado
+        solicitante_id = db.query(Usuario).filter_by(email=EMAILS[0]).one().user_id
+        responsavel_id = db.query(Usuario).filter_by(email='responsavel@empresa.example.com').one().user_id
+    pedidos = f'/documentos/{doc_id}/solicitacoes-desmascaramento'
+    r = c.get(pedidos, headers=decide)
+    assert r.status_code == 200
+    historico = {item['estado']: item for item in r.json()['solicitacoes']}
+    assert set(historico) == {'recusada', 'aprovada'}
+    assert all(item['solicitante_id'] == solicitante_id and item['decisor_id'] == responsavel_id
+               and item['versao'] == 'original' for item in historico.values())
+    sid = historico['aprovada']['solicitacao_id']
+    assert historico['recusada']['solicitacao_id'] != sid
+    with SessionLocal() as db:
+        for estado, acao in [('recusada', 'recusar_desmascaramento'), ('aprovada', 'aprovar_desmascaramento')]:
+            id_pedido = historico[estado]['solicitacao_id']
+            evento = db.query(LogAuditoria).filter_by(doc_id=doc_id, acao=acao,
+                user_id=responsavel_id, detalhe=f'original:{id_pedido}').one()
+            assert evento.resultado == 'sucesso'
+    assert c.get(pedidos, headers=externo).status_code == 404
+    original_url = f'/documentos/{doc_id}/original'
+    parcial_url = f'/documentos/{doc_id}/parcial'
+    censurado_url = f'/documentos/censurados/{doc_id}/arquivo'
+    assert c.get(original_url, headers=decide).status_code == 403
+    assert c.get(original_url, headers=externo).status_code == 404
+    uploads = Path(os.environ['SAFEMASK_PASTA_UPLOADS'])
+    original = uploads/'originais'/f'{digest}.pdf'
+    censurado = uploads/'censurados'/nome
+    bytes_original, bytes_censurado = original.read_bytes(), censurado.read_bytes()
+    assert hashlib.sha256(bytes_original).hexdigest() == digest
+    assert hashlib.sha256(bytes_censurado).hexdigest() == hash_censurado
+    for url in (original_url, parcial_url):
+        r = c.get(url, headers=quem)
+        assert r.status_code == 200 and r.content == bytes_original
+        assert r.headers['X-SafeMask-Integridade'] == 'verificado'
+    # Só a cópia restaurada é alterada. Aprovação não dispensa integridade.
+    for caminho, esperado, url in [(original, bytes_original, original_url),
+                                  (censurado, bytes_censurado, censurado_url)]:
+        try:
+            caminho.write_bytes(esperado + b'ALTERACAO FICTICIA')
+            r = c.get(url, headers=quem)
+            assert r.status_code == 409
+            assert b'ALTERACAO FICTICIA' not in r.content
+        finally:
+            caminho.write_bytes(esperado)
+        r = c.get(url, headers=quem)
+        assert r.status_code == 200 and r.content == esperado
+        assert r.headers['X-SafeMask-Integridade'] == 'verificado'
+    r = c.post(f'{pedidos}/{sid}/decisao', headers=quem, json={'acao': 'revogar'})
+    assert r.status_code == 200 and r.json()['estado'] == 'revogada'
+    for url in (original_url, parcial_url):
+        assert c.get(url, headers=quem).status_code == 403
+    assert c.get(censurado_url, headers=quem).status_code == 200
+    # A revogação tem efeito também após abrir uma nova sessão.
+    with SessionLocal() as db:
+        evento = db.query(LogAuditoria).filter_by(doc_id=doc_id,
+            acao='revogar_desmascaramento', user_id=solicitante_id,
+            detalhe=f'original:{sid}').one()
+        assert evento.resultado == 'sucesso'
+        from app.models.solicitacao_desmascaramento import SolicitacaoDesmascaramento
+        assert db.get(SolicitacaoDesmascaramento, sid).estado == 'revogada'
+        assert db.get(SolicitacaoDesmascaramento, sid).slot_ativo is None
 """
 
 
@@ -176,6 +323,8 @@ def ensaiar(base, env, pg_bin, fase):
             "SAFEMASK_PASTA_UPLOADS": str(uploads),
             "ENVIRONMENT": "test", "SECRET_KEY": chave,
             "SAFEMASK_MODO_EMPRESA": "false", "AUDITORIA_EXPURGO_INTERVALO_HORAS": "0",
+            "SAFEMASK_INTEGRIDADE_ESTRITA": "true",
+            "SAFEMASK_EXIGIR_APROVACAO_DESMASCARAMENTO": "true",
             "PYTHONPATH": str(backend),
         }
         return rodar([sys.executable, "-c", codigo], ambiente, cwd=backend)
@@ -194,6 +343,10 @@ def ensaiar(base, env, pg_bin, fase):
         local("createdb", ORIGEM)
         uploads, destino = base / "uploads", base / "backups"
         app(SEMEAR, ORIGEM, uploads)
+        fase[0] = "semear_aprovacoes"
+        app(SEMEAR_APROVACOES, ORIGEM, uploads)
+        fase[0] = "validar_migracoes_origem"
+        app(VALIDAR_MIGRACOES, ORIGEM, uploads)
         # Snapshot de todas as tabelas, sem expor linhas ou hashes na saída.
         antes = json.loads(app(SNAPSHOT, ORIGEM, uploads))
         midia = arquivos(uploads)
@@ -239,12 +392,23 @@ def ensaiar(base, env, pg_bin, fase):
         if antes != depois or midia != arquivos(uploads_restaurados):
             raise RuntimeError("restauracao_divergente")
 
+        fase[0] = "validar_migracoes_restauradas"
+        app(VALIDAR_MIGRACOES, RESTAURADO, uploads_restaurados)
+        # Não permitir que um caminho absoluto antigo esconda falha do restore.
+        uploads.rename(base / "uploads-origem-isolada")
         fase[0] = "validar_api"
         app(VERIFICAR, RESTAURADO, uploads_restaurados)
+        fase[0] = "validar_aprovacoes_restauradas"
+        app(VERIFICAR_APROVACOES, RESTAURADO, uploads_restaurados)
         return {
             "tabelas": len(antes), "linhas": sum(v["linhas"] for v in antes.values()),
             "documentos": antes["documentos"]["linhas"], "arquivos": len(midia),
             "login_restaurado": True, "isolamento_verificado": True, "falhas_verificadas": True,
+            "migracoes_integridade_aprovacao_restauradas": True,
+            "hashes_confiaveis_restaurados": True, "adulteracao_restaurada_recusada": True,
+            "solicitacoes_restauradas": antes["solicitacao_desmascaramento"]["linhas"],
+            "decisao_recusada_restaurada": True, "aprovacao_restaurada": True,
+            "revogacao_verificada": True,
         }
     finally:
         # Nunca parar servidores externos: -D identifica só o cluster novo.

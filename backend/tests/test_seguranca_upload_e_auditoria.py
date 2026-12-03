@@ -262,3 +262,28 @@ def test_email_de_recuperacao_aponta_para_rota_real_do_vercel(monkeypatch):
         "https://safe-mask.vercel.app"
         "/frontend/html/auth/reset_password.html?token=TOK123&email=ana@teste.local"
     ) in texto
+
+
+def test_upload_limita_leitura_antes_de_validar_tamanho(monkeypatch):
+    import asyncio
+    from io import BytesIO
+    from pathlib import Path
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException, UploadFile
+
+    from app.core import uploads
+
+    limite = len(PDF_VALIDO)
+    monkeypatch.setattr(uploads, "MAX_UPLOAD_BYTES", limite)
+    arquivo = UploadFile(BytesIO(PDF_VALIDO + b"12345"), filename="teste.pdf")
+    leitura = AsyncMock(wraps=arquivo.read)
+    monkeypatch.setattr(arquivo, "read", leitura)
+    with pytest.raises(HTTPException) as erro:
+        asyncio.run(uploads.ler_e_validar_upload(arquivo, Path("teste.pdf")))
+    assert erro.value.status_code == 413
+    leitura.assert_awaited_once_with(limite + 1)
+
+    no_limite = UploadFile(BytesIO(PDF_VALIDO), filename="teste.pdf")
+    conteudo, _ = asyncio.run(uploads.ler_e_validar_upload(no_limite, Path("teste.pdf")))
+    assert conteudo == PDF_VALIDO

@@ -74,7 +74,7 @@ def test_duas_inicializacoes_nao_repetem_etapa(banco):
 def test_boot_da_api_registra_versoes():
     assert _versoes(database.engine) == [
         "001_equipes", "002_documentos", "003_extensao", "004_organizacoes", "005_auditoria", "006_indices",
-        "007_fila", "008_retencao_documentos", "009_aprovacoes_desmascaramento"
+        "007_fila", "008_retencao_documentos", "009_aprovacoes_desmascaramento", "010_integridade_artefatos"
     ]
 
 
@@ -94,3 +94,14 @@ def test_lifespan_preserva_fila_e_agendamento_de_auditoria(monkeypatch):
         assert client.get("/").status_code == 200
         assert chamadas == ["fila", "auditoria"]
     assert chamadas == ["fila", "auditoria", "parar auditoria", "parar fila"]
+
+
+def test_migracao_010_preserva_referencia_historica_sem_backfill(banco):
+    with banco.begin() as conn:
+        conn.execute(text("CREATE TABLE documentos (doc_id INTEGER PRIMARY KEY, hash_documento VARCHAR(255), caminho_storage VARCHAR(500))"))
+        conn.execute(text("INSERT INTO documentos VALUES (1, 'hash-historico', 'legado.pdf')"))
+    database.garantir_schema_integridade(banco)
+    database.garantir_schema_integridade(banco)
+    with banco.connect() as conn:
+        assert conn.execute(text("SELECT hash_documento, caminho_storage, hash_censurado FROM documentos")).one() == (
+            "hash-historico", "legado.pdf", None)

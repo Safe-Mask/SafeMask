@@ -89,10 +89,11 @@ a descensura até a consulta ser confirmada. Uma negativa no download não
 libera o acesso; a tela consulta novamente o servidor. A prévia censurada
 continua independente do fluxo adicional.
 
-A aprovação vincula a solicitação aos metadados da versão e, no caso parcial,
-às coordenadas e níveis de tarja. Não constitui uma verificação criptográfica
-dos bytes armazenados, nem a homologação da censura de PDFs. A validação de
-integridade dos artefatos permanece em uma entrega separada.
+Com a funcionalidade de integridade, o detalhe diferencia referência
+registrada, legado sem verificação e referência inválida. O texto "Verificado
+nesta entrega" só aparece após a resposta da prévia com o cabeçalho de
+integridade `verificado`; não é garantia de uma futura entrega. A aprovação
+não dispensa a verificação dos bytes nem a homologação da censura.
 
 Teste local opcional (Chromium Playwright, API e usuários fictícios):
 ```sh
@@ -102,9 +103,8 @@ SAFEMASK_TESTE_INTERFACE=1 python -m pytest tests_interface/test_aprovacao.py -v
 Nenhum ambiente ou usuário real é necessário.
 
 O schema aditivo `009_aprovacoes_desmascaramento` cria a tabela de pedidos;
-não concede aprovações a documentos existentes. A futura migration de
-integridade deve ser acrescentada depois da 009 (por exemplo, 010), nunca
-inserida antes dela, pois o histórico aplicado é um prefixo ordenado.
+não concede aprovações a documentos existentes. A migration de integridade 010 foi acrescentada depois da 009,
+pois o histórico aplicado é um prefixo ordenado.
 Faça backup de banco e mídia antes da implantação; rollback para versão
 com schema anterior exige uma estratégia de recuperação validada. O histórico de pedidos
 é apagado quando o documento é eliminado fisicamente; a trilha de auditoria

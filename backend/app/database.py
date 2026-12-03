@@ -385,6 +385,19 @@ def garantir_schema_retencao(bind=None):
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_documentos_lixeira ON documentos(ativo, expurgo_em)"))
 
 
+def garantir_schema_integridade(bind=None):
+    """010: hash da versão censurada nova; legado permanece NULL."""
+    bind = bind if bind is not None else engine
+    inspector = inspect(bind)
+    if "documentos" not in inspector.get_table_names():
+        return
+    if "hash_censurado" in {c["name"] for c in inspector.get_columns("documentos")}:
+        return
+    with bind.begin() as conn:
+        condicao = "IF NOT EXISTS " if bind.dialect.name == "postgresql" else ""
+        conn.execute(text(f"ALTER TABLE documentos ADD COLUMN {condicao}hash_censurado VARCHAR(64)"))
+
+
 def garantir_schema_aprovacoes(bind=None):
     """009: aprovação adicional, sem alterar registros ou cargos legados."""
     from app.models.solicitacao_desmascaramento import SolicitacaoDesmascaramento

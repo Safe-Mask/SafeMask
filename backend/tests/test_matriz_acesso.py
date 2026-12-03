@@ -12,6 +12,8 @@ documentation/decisoes/matriz-de-acesso.md; este arquivo cobre cada celula.
 Correcao trazida do PI-III (CAMPUSCEUB/SafeMask#87).
 """
 
+import hashlib
+
 import pytest
 
 from app.core import autorizacao
@@ -22,6 +24,7 @@ from app.models.usuario_equipe import UsuarioEquipe
 from tests.conftest import CONTEUDO_CENSURADO
 
 ORIGINAL = b"%PDF-1.4\noriginal-sem-tarja\n%%EOF\n"
+DIGEST = hashlib.sha256(ORIGINAL).hexdigest()
 PARCIAL = b"%PDF-1.4\nparcial\n%%EOF\n"
 
 
@@ -51,8 +54,9 @@ def cenario(client, seed, documento, dados_sensiveis, tmp_path, scanner_registra
     monkeypatch.delenv(autorizacao.VARIAVEL_NIVEL_MIN_DESCENSURA, raising=False)
     scanner = scanner_registrado([])
     db = seed["db"]
-    doc = documento(seed["user_team_a"], hash_documento="hmatriz",
-                    caminho_storage="uploads/censurados/hmatriz_tarjado.pdf")
+    doc = documento(seed["user_team_a"], hash_documento=DIGEST,
+                    hash_censurado=hashlib.sha256(CONTEUDO_CENSURADO).hexdigest(),
+                    caminho_storage=f"uploads/censurados/{DIGEST}_tarjado.pdf")
     db.add(doc)
     db.flush()
     db.add_all([
@@ -60,8 +64,8 @@ def cenario(client, seed, documento, dados_sensiveis, tmp_path, scanner_registra
         dados_sensiveis(doc.doc_id, nivel_requerido=3),
     ])
     db.commit()
-    (tmp_path / "originais" / "hmatriz.pdf").write_bytes(ORIGINAL)
-    (tmp_path / "censurados" / "hmatriz_tarjado.pdf").write_bytes(CONTEUDO_CENSURADO)
+    (tmp_path / "originais" / f"{DIGEST}.pdf").write_bytes(ORIGINAL)
+    (tmp_path / "censurados" / f"{DIGEST}_tarjado.pdf").write_bytes(CONTEUDO_CENSURADO)
 
     pessoas = {
         "lider": seed["usuario"],
@@ -122,7 +126,7 @@ def test_cada_nivel_tem_sua_derivacao_sem_cache_persistente(cenario):
     _get(cenario, "supervisor", "/documentos/{id}/parcial")
     _get(cenario, "membro", "/documentos/{id}/parcial")
 
-    cache = sorted(p.name for p in (cenario["tmp"] / "censurados").glob("hmatriz_parcial_*"))
+    cache = sorted(p.name for p in (cenario["tmp"] / "censurados").glob(f"{DIGEST}_parcial_*"))
     assert cache == []
     assert cenario["scanner"].chamadas_parcial == 3
 

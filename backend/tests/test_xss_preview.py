@@ -5,6 +5,8 @@ origem da aplicacao permitiria que esse script rodasse com as credenciais de
 quem abriu o preview. Estes testes travam esse caminho.
 """
 
+import hashlib
+
 CONTEUDO_PDF_COM_JS = (
     b"%PDF-1.4\n"
     b"1 0 obj\n<< /Type /Action /S /JavaScript /JS (app.alert('xss')) >>\nendobj\n"
@@ -16,14 +18,18 @@ def _criar_documento(seed, caminho_conteudo, nome="ata.pdf"):
     """Documento censurado apontando para um arquivo real em disco.
 
     Grava tambem o "original" com o mesmo hash, porque `/original` e `/parcial`
-    procuram por `{hash_documento}*` em ORIGINAIS_DIR.
+    procuram pelo SHA-256 exato em ORIGINAIS_DIR.
     """
     from app.models.documentos import Documento
     from app.routes import documentos as documentos_routes
 
+    digest = hashlib.sha256(CONTEUDO_PDF_COM_JS).hexdigest()
+    # O preview só entrega arquivos explicitamente registrados no volume
+    # de censurados. A fixture conserva os mesmos bytes/asserções de XSS.
+    caminho_conteudo = documentos_routes.CENSURADOS_DIR / caminho_conteudo.name
     caminho_conteudo.write_bytes(CONTEUDO_PDF_COM_JS)
     documentos_routes.ORIGINAIS_DIR.mkdir(parents=True, exist_ok=True)
-    (documentos_routes.ORIGINAIS_DIR / f"{caminho_conteudo.stem}.pdf").write_bytes(
+    (documentos_routes.ORIGINAIS_DIR / f"{digest}.pdf").write_bytes(
         CONTEUDO_PDF_COM_JS
     )
 
@@ -34,7 +40,8 @@ def _criar_documento(seed, caminho_conteudo, nome="ata.pdf"):
         tamanho_bytes=len(CONTEUDO_PDF_COM_JS),
         nivel_seguranca=1,
         chave_criptografica="chave-teste",
-        hash_documento=caminho_conteudo.stem,
+        hash_documento=digest,
+        hash_censurado=digest,
         caminho_storage=str(caminho_conteudo),
         status_processamento="CONCLUIDO",
         ativo=True,

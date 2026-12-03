@@ -218,6 +218,29 @@ def test_lixeira_e_restauracao_nao_reativam_aprovacao(client, caso, monkeypatch)
     assert acesso(client, caso).status_code == 403
 
 
+def test_aprovacao_nao_dispensa_integridade(client, caso, monkeypatch):
+    from app.routes import documentos
+
+    monkeypatch.setenv(FLAG, "true")
+    monkeypatch.setenv("SAFEMASK_INTEGRIDADE_ESTRITA", "true")
+    caso["doc"].hash_censurado = hashlib.sha256(CONTEUDO_CENSURADO).hexdigest()
+    caso["db"].commit()
+    sid = solicitar(client, caso).json()["solicitacao_id"]
+    assert decidir(client, caso, sid).status_code == 200
+    resposta = acesso(client, caso)
+    assert resposta.status_code == 200
+    assert resposta.headers["X-SafeMask-Integridade"] == "verificado"
+    caminho = documentos.ORIGINAIS_DIR / f"{caso['doc'].hash_documento}.pdf"
+    caminho.write_bytes(b"%PDF-1.4\nALTERADO")
+    for versao in ("original", "parcial"):
+        resposta = acesso(client, caso, versao=versao)
+        assert resposta.status_code == 409
+        assert "ALTERADO" not in resposta.text
+    log = caso["db"].query(LogAuditoria).filter_by(doc_id=caso["doc"].doc_id).order_by(
+        LogAuditoria.log_id.desc()).first()
+    assert log.resultado == "negado" and log.detalhe == "integridade_hash_divergente"
+
+
 def test_contrato_interface_revalida_versao_e_acoes(client, caso, monkeypatch):
     def estado(quem):
         return client.get(rota(caso), headers=auth(caso[quem])).json()
@@ -282,14 +305,14 @@ def test_parcial_materializa_com_trava_da_aprovacao(client, caso, monkeypatch):
     pedido = solicitar(client, caso, "supervisor", "parcial")
     assert pedido.status_code == 201
     assert decidir(client, caso, pedido.json()["solicitacao_id"]).status_code == 200
-    original = documentos.caminho_armazenado
+    original = documentos._entregar_censurado
     observacoes = []
 
-    def verificar_trava(doc, db=None):
+    def verificar_trava(db, request, usuario, doc, *args, **kwargs):
         with fila.travar_documento(caso["db"], doc.doc_id) as livre:
             observacoes.append(livre)
-        return original(doc, db)
+        return original(db, request, usuario, doc, *args, **kwargs)
 
-    monkeypatch.setattr(documentos, "caminho_armazenado", verificar_trava)
+    monkeypatch.setattr(documentos, "_entregar_censurado", verificar_trava)
     assert acesso(client, caso, "supervisor", "parcial").status_code == 200
     assert observacoes == [False]

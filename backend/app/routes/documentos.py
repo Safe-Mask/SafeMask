@@ -1,11 +1,9 @@
 import hashlib
-import os
 import tempfile
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
-from uuid import uuid4
 
 from fastapi import (
     APIRouter,
@@ -20,7 +18,6 @@ from fastapi import (
     status,
 )
 from sqlalchemy.orm import Session
-from starlette.background import BackgroundTask
 
 from app.core import (
     aprovacao_desmascaramento,
@@ -31,6 +28,9 @@ from app.core import (
     retencao_documentos,
     revisao,
     tenancy,
+)
+from app.core import (
+    integridade_documentos as integridade,
 )
 from app.core.audit import (
     ACAO_EXCLUIR_DOCUMENTO,
@@ -113,8 +113,10 @@ async def upload_documento(
 
     usuario_equipes = (
         db.query(UsuarioEquipe)
+        .join(Equipe, Equipe.team_id == UsuarioEquipe.team_id)
         .filter(
             UsuarioEquipe.user_id == usuario_atual.user_id,
+            Equipe.organizacao_id == tenancy.exigir_organizacao(usuario_atual),
             UsuarioEquipe.team_id.in_(team_ids)
         )
         .all()
@@ -126,66 +128,87 @@ async def upload_documento(
         )
 
     conteudo, caminho_nome = await ler_e_validar_upload(file, Path(file.filename or ""))
-    extensao = caminho_nome.suffix or ".pdf"
+    extensao = caminho_nome.suffix.lower() or ".pdf"
     hash_arquivo = hashlib.sha256(conteudo).hexdigest()
     nome_arquivo = f"{hash_arquivo}{extensao}"
     caminho_original = ORIGINAIS_DIR / nome_arquivo
 
-    with open(caminho_original, "wb") as f:
-        f.write(conteudo)
+    try:
+        integridade.gravar_original(caminho_original, conteudo, hash_arquivo)
+    except integridade.IntegridadeInvalida:
+        emitir_operacional("integridade_ingestao", "negado")
+        raise HTTPException(409, "Arquivo original indisponível ou com integridade inválida.") from None
 
     niveis_principal = politica_niveis.niveis_da_equipe(db, usuario_equipes[0].team_id)
+    novos = []
     try:
-        # O scanner roda UMA vez e gera o PDF tarjado a partir do primeiro vínculo.
-        resultado = get_scanner().scan_and_save(
-            file_path=str(caminho_original),
-            db=db,
-            user_team_id=usuario_equipes[0].user_team_id,
-            nome_original=titulo,
-            nivel_seguranca=nivel_seguranca,
-            dir_original=ORIGINAIS_DIR,
-            dir_censurado=CENSURADOS_DIR,
-            # Nivel exigido de cada tipo de dado: politica da equipe de destino.
-            niveis=niveis_principal,
-            ignorar=ids_ignorados,
-            trechos_extras=trechos,
-        )
-
-        # Compartilha o mesmo documento com as demais equipes selecionadas.
-        chave_cripto = gerar_chave_criptografica(hash_arquivo, usuario_atual.user_id)
-        docs_compartilhados = []
-        for usuario_equipe in usuario_equipes[1:]:
-            doc_compartilhado = Documento(
-                user_team_id=usuario_equipe.user_team_id,
+        # Processa os bytes validados da requisição, nunca reabre a origem
+        # compartilhada. A saída privada não sobrescreve revisão anterior.
+        with tempfile.TemporaryDirectory(prefix=".scan-", dir=CENSURADOS_DIR) as pasta:
+            staging = Path(pasta)
+            entrada = staging / "entrada.pdf"
+            entrada.write_bytes(conteudo)
+            saida_staging = staging / "saida"
+            saida_staging.mkdir()
+            # O scanner roda UMA vez e gera o PDF tarjado a partir do primeiro vínculo.
+            resultado = get_scanner().scan_and_save(
+                file_path=str(entrada),
+                db=db,
+                user_team_id=usuario_equipes[0].user_team_id,
                 nome_original=titulo,
-                extensao=extensao.lstrip(".").lower(),
-                tamanho_bytes=len(conteudo),
                 nivel_seguranca=nivel_seguranca,
-                chave_criptografica=chave_cripto,
-                hash_documento=hash_arquivo,
-                caminho_storage=str(CENSURADOS_DIR / f"{hash_arquivo}_tarjado.pdf"),
-                status_processamento="CONCLUIDO"
+                dir_original=ORIGINAIS_DIR,
+                dir_censurado=saida_staging,
+                # Nivel exigido de cada tipo de dado: politica da equipe de destino.
+                niveis=niveis_principal,
+                ignorar=ids_ignorados,
+                trechos_extras=trechos,
             )
-            db.add(doc_compartilhado)
-            docs_compartilhados.append(doc_compartilhado)
 
-        # Sem o flush, as copias ainda nao tem doc_id para receber os itens.
-        db.flush()
+            principal = db.get(Documento, resultado["doc_id"])
+            if principal is None or principal.hash_documento != hash_arquivo or resultado["hash"] != hash_arquivo or principal.status_processamento != "CONCLUIDO":
+                raise integridade.IntegridadeInvalida("saida_invalida")
+            saida_scanner = Path(principal.caminho_storage)
+            novos.append(integridade.instalar_tarjado(principal, saida_scanner, saida_staging, CENSURADOS_DIR))
+            # Compartilha os mesmos bytes censurados, com nome exclusivo para
+            # cada registro (inclusive para restauração e auditoria da equipe).
+            chave_cripto = gerar_chave_criptografica(hash_arquivo, usuario_atual.user_id)
+            docs_compartilhados = []
+            for usuario_equipe in usuario_equipes[1:]:
+                doc_compartilhado = Documento(
+                    user_team_id=usuario_equipe.user_team_id,
+                    nome_original=titulo,
+                    extensao=extensao.lstrip(".").lower(),
+                    tamanho_bytes=len(conteudo),
+                    nivel_seguranca=nivel_seguranca,
+                    chave_criptografica=chave_cripto,
+                    hash_documento=hash_arquivo,
+                    caminho_storage="",
+                    status_processamento="CONCLUIDO"
+                )
+                db.add(doc_compartilhado)
+                docs_compartilhados.append(doc_compartilhado)
 
-        # Os itens sensiveis sao vinculados ao doc_id de quem fez o upload.
-        # Sem esta copia, /parcial de uma equipe secundaria nao acha nada a
-        # cobrir e devolve o PDF original sem censura.
-        duplicar_itens_sensiveis(db, resultado["doc_id"], docs_compartilhados)
-        # Cada copia segue a politica da propria equipe; tipo que a politica
-        # nao conhece (ex.: do NER) mantem o nivel detectado.
-        for doc_copia, vinculo in zip(docs_compartilhados, usuario_equipes[1:], strict=True):
-            aplicar_politica_da_equipe(db, doc_copia, vinculo.team_id, niveis_principal)
+            # Sem o flush, as copias ainda nao tem doc_id para receber os itens.
+            db.flush()
 
-        # O scanner tira a extensao do `nome_original`, que aqui e o titulo
-        # digitado e nao tem extensao: o principal ficava com ela vazia.
-        db.query(Documento).filter(Documento.doc_id == resultado["doc_id"]).update(
-            {Documento.extensao: extensao.lstrip(".").lower()}, synchronize_session=False
-        )
+            for copia in docs_compartilhados:
+                novos.append(integridade.instalar_tarjado(
+                    copia, saida_scanner, saida_staging, CENSURADOS_DIR, esperado=principal.hash_censurado))
+            # Os itens sensiveis sao vinculados ao doc_id de quem fez o upload.
+            # Sem esta copia, /parcial de uma equipe secundaria nao acha nada a
+            # cobrir e devolve o PDF original sem censura.
+            duplicar_itens_sensiveis(db, resultado["doc_id"], docs_compartilhados)
+            # Cada copia segue a politica da propria equipe; tipo que a politica
+            # nao conhece (ex.: do NER) mantem o nivel detectado.
+            for doc_copia, vinculo in zip(docs_compartilhados, usuario_equipes[1:], strict=True):
+                aplicar_politica_da_equipe(db, doc_copia, vinculo.team_id, niveis_principal)
+
+            # O scanner tira a extensao do `nome_original`, que aqui e o titulo
+            # digitado e nao tem extensao: o principal ficava com ela vazia.
+            db.query(Documento).filter(Documento.doc_id == resultado["doc_id"]).update(
+                {Documento.extensao: extensao.lstrip(".").lower()}, synchronize_session=False
+            )
 
         db.commit()
         # Um evento por documento criado: cada equipe de destino encontra o
@@ -219,10 +242,12 @@ async def upload_documento(
         # Falta de instalacao no servidor, nao defeito do arquivo: o usuario
         # recebe o motivo em vez do "Erro ao processar documento" generico.
         db.rollback()
+        _remover_saidas_nao_referenciadas(db, novos)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
 
     except Exception as e:
         db.rollback()
+        _remover_saidas_nao_referenciadas(db, novos)
         emitir_operacional("processar_documento", "erro")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -335,27 +360,87 @@ def _exigir_concluido(documento: Documento) -> None:
         raise HTTPException(409, "O processamento do documento ainda não foi concluído.")
 
 
-def caminho_armazenado(documento: Documento, db: Session | None = None) -> Path:
-    """Respeita a saída por documento; nunca escolhe uma revisão alheia."""
-    _exigir_concluido(documento)
-    lote = documento.fila_lote or (db is not None and _documento_do_lote(db, documento))
-    if documento.caminho_storage:
-        pela_pasta = CENSURADOS_DIR / armazenamento.nome_do_arquivo(documento.caminho_storage)
-        if pela_pasta.is_file() and not pela_pasta.is_symlink():
-            return pela_pasta
-        # Compatibilidade com registros antigos fora da pasta configurada.
-        if not lote:
-            caminho = Path(documento.caminho_storage)
-            if caminho.is_file() and not caminho.is_symlink():
-                return caminho
+def _recusar_integridade(db, request, usuario, documento, acao, erro):
+    registrar(db, request, usuario.user_id, acao, documento=documento,
+              resultado=RESULTADO_NEGADO, detalhe=f"integridade_{erro.motivo}")
+    codigo = 404 if erro.motivo == "arquivo_ausente" else 409
+    raise HTTPException(codigo, "Arquivo indisponível ou com integridade não confirmada.") from None
 
-    # Nomes antigos exatos, sem glob: o hash é comum a outras versões,
-    # e buscar pelo prefixo poderia selecionar a saída única de outro lote.
-    if not lote:
-        for nome in (f"{documento.hash_documento}_tarjado.pdf", f"{documento.hash_documento}.pdf"):
-            candidato = CENSURADOS_DIR / nome
-            if candidato.is_file() and not candidato.is_symlink():
-                return candidato
+
+def _resposta_integridade(snapshot, nome, *, verificado=True, inline=False):
+    resposta = responder_arquivo(snapshot.caminho, nome, inline=inline, snapshot=snapshot)
+    resposta.headers["X-SafeMask-Integridade"] = "verificado" if verificado else "legado-nao-verificado"
+    resposta.headers["Cache-Control"] = "private, no-store"
+    return resposta
+
+
+def _snapshot_censurado(documento, db):
+    _exigir_concluido(documento)
+    esperado = integridade.referencia_censurada(documento)
+    if esperado is None and integridade.estrita():
+        raise integridade.IntegridadeInvalida("legado_sem_referencia")
+    if esperado is not None and not integridade.sha_valido(esperado):
+        raise integridade.IntegridadeInvalida("referencia_invalida")
+    try:
+        caminho = caminho_armazenado(documento, db)
+    except HTTPException:
+        raise integridade.IntegridadeInvalida("arquivo_ausente") from None
+    return integridade.Snapshot(caminho, esperado)
+
+
+def _entregar_censurado(db, request, usuario, documento, acao, detalhe, nome, *, inline=False):
+    try:
+        snapshot = _snapshot_censurado(documento, db)
+    except integridade.IntegridadeInvalida as erro:
+        _recusar_integridade(db, request, usuario, documento, acao, erro)
+    verificado = integridade.referencia_censurada(documento) is not None
+    try:
+        registrar(db, request, usuario.user_id, acao, documento=documento,
+                  detalhe=detalhe if verificado else "integridade_legado_nao_verificado")
+        return _resposta_integridade(snapshot, nome, verificado=verificado, inline=inline)
+    except Exception:
+        snapshot.fechar()
+        raise
+
+
+def _entregar_original(db, request, usuario, documento):
+    _exigir_concluido(documento)
+    try:
+        snapshot = integridade.snapshot_original(documento, ORIGINAIS_DIR)
+    except integridade.IntegridadeInvalida as erro:
+        _recusar_integridade(db, request, usuario, documento, ACAO_VER_ORIGINAL, erro)
+    try:
+        registrar(db, request, usuario.user_id, ACAO_VER_ORIGINAL,
+                  documento=documento, detalhe="original_integral")
+        return _resposta_integridade(snapshot, f"{documento.nome_original}_original.pdf")
+    except Exception:
+        snapshot.fechar()
+        raise
+
+
+def _remover_saidas_nao_referenciadas(db, novos):
+    # Só limpar nomes exclusivos da tentativa. Se o commit ficou ambíguo
+    # ou o banco estiver indisponível, preservar bytes em vez de arriscar
+    # remover saída que já pertence a registro confirmado.
+    try:
+        for caminho in novos:
+            if not db.query(Documento.doc_id).filter_by(caminho_storage=str(caminho)).first():
+                caminho.unlink(missing_ok=True)
+    except Exception:
+        db.rollback()
+        emitir_operacional("limpar_saida_nao_referenciada", "erro")
+
+
+def caminho_armazenado(documento: Documento, db: Session | None = None) -> Path:
+    """Apenas referência explícita dentro do volume configurado."""
+    _exigir_concluido(documento)
+    if documento.caminho_storage:
+        nome = armazenamento.nome_do_arquivo(documento.caminho_storage)
+        pela_pasta = CENSURADOS_DIR / nome
+        # Caminhos legados Windows/absolutos continuam localizados pelo nome,
+        # mas nunca abrir um caminho externo nem escolher versão por hash.
+        if nome and pela_pasta.is_file() and not pela_pasta.is_symlink():
+            return pela_pasta
     raise HTTPException(404, "Arquivo censurado nao encontrado no armazenamento.")
 
 
@@ -417,7 +502,9 @@ def equipe_do_documento(db: Session, documento: Documento) -> Equipe | None:
     return (
         db.query(Equipe)
         .join(UsuarioEquipe, UsuarioEquipe.team_id == Equipe.team_id)
-        .filter(UsuarioEquipe.user_team_id == documento.user_team_id)
+        .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
+        .filter(UsuarioEquipe.user_team_id == documento.user_team_id,
+                Usuario.organizacao_id == Equipe.organizacao_id)
         .distinct()
         .first()
     )
@@ -518,8 +605,10 @@ def listar_documentos_censurados(
         )
         .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
         .join(Equipe, Equipe.team_id == UsuarioEquipe.team_id)
+        .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
         .filter(
             UsuarioEquipe.team_id.in_(team_ids),
+            Usuario.organizacao_id == Equipe.organizacao_id,
             Equipe.organizacao_id == organizacao_id,
             Documento.ativo.is_(True),
         )
@@ -582,14 +671,13 @@ def obter_documento_censurado(
     equipe = equipe_do_documento(db, documento)
     autor = None
     if equipe:
-        primeiro_membro = (
+        autor = (
             db.query(Usuario)
             .join(UsuarioEquipe, UsuarioEquipe.user_id == Usuario.user_id)
-            .filter(UsuarioEquipe.team_id == equipe.team_id)
-            .order_by(UsuarioEquipe.user_team_id)
+            .filter(UsuarioEquipe.user_team_id == documento.user_team_id,
+                    Usuario.organizacao_id == equipe.organizacao_id)
             .first()
         )
-        autor = primeiro_membro
 
     cargo = cargo_na_equipe(db, usuario_atual, equipe.team_id) if equipe else None
 
@@ -602,13 +690,20 @@ def obter_documento_censurado(
         "tamanho_bytes": documento.tamanho_bytes,
         "nivel_seguranca": documento.nivel_seguranca,
         # `hash_documento` e `caminho_storage` ficam no servidor. O hash e a
-        # chave de glob que localiza os arquivos (documentos.py:458 e ss.), e o
+        # identificador de conteúdo que localiza os originais, e o
         # caminho entrega o layout do disco: quem tem documento teu nao tem por
         # que saber onde ele mora. `chave_criptografica` tambem fica de fora:
         # e um SHA-256 de metadados e nenhum caminho do codigo cifra com ela;
         # a tela mostrava o valor como se fosse uma chave (PI-III #146).
         "criado_em": iso_utc(documento.criado_em),
         "status_processamento": documento.status_processamento,
+        # Ter referência registrada não significa que o arquivo atual já foi
+        # verificado: a conferência é feita sobre o snapshot da entrega.
+        "integridade_censurado": (
+            "referencia_registrada" if integridade.sha_valido(integridade.referencia_censurada(documento))
+            else "legado_nao_verificado" if integridade.referencia_censurada(documento) is None
+            else "referencia_invalida"
+        ),
         "autor_nome": autor.nome if autor else None,
         "equipe": {
             "team_id": equipe.team_id if equipe else None,
@@ -632,6 +727,7 @@ def obter_documento_censurado(
 
 
 @router.get("/censurados/{doc_id}/arquivo")
+@retencao_documentos.proteger_escrita
 def obter_arquivo_documento_censurado(
     request: Request,
     doc_id: int,
@@ -647,28 +743,14 @@ def obter_arquivo_documento_censurado(
             detail="Arquivo não encontrado ou sem acesso.",
         )
 
-    # Antes o caminho relativo partia do diretorio atual (Path.cwd()): com a
-    # API iniciada fora de backend/, o arquivo "sumia".
-    try:
-        caminho = caminho_armazenado(documento, db)
-    except HTTPException:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Arquivo físico não encontrado.",
-        ) from None
-
-    registrar(
-        db, request, usuario_atual.user_id, ACAO_VER_CENSURADO,
-        documento=documento, detalhe="censurado_tarjado",
-    )
-    return responder_arquivo(
-        caminho,
-        nome_para_download(documento.nome_original, documento.extensao),
-        inline=True,
+    return _entregar_censurado(
+        db, request, usuario_atual, documento, ACAO_VER_CENSURADO, "censurado_tarjado",
+        nome_para_download(documento.nome_original, documento.extensao), inline=True,
     )
 
 
 @router.get("/{doc_id}/original")
+@retencao_documentos.proteger_escrita
 def obter_documento_original(
     request: Request,
     doc_id: int,
@@ -702,27 +784,6 @@ def obter_documento_original(
 
     with aprovacao_desmascaramento.exigir(db, request, usuario_atual, documento, "original", cargo["nivel"]):
         return _entregar_original(db, request, usuario_atual, documento)
-
-
-def _entregar_original(db, request, usuario_atual, documento):
-    # O original foi salvo como {hash_arquivo}{extensao} em ORIGINAIS_DIR.
-    candidatos = list(ORIGINAIS_DIR.glob(f"{documento.hash_documento}*"))
-    if not candidatos:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Arquivo original nao encontrado no armazenamento.",
-        )
-
-    caminho = candidatos[0]
-    registrar(
-        db, request, usuario_atual.user_id, ACAO_VER_ORIGINAL,
-        documento=documento, detalhe="original_integral",
-    )
-    return responder_arquivo(
-        caminho,
-        f"{documento.nome_original}_original.pdf",
-    )
-
 
 
 @router.get("/{doc_id}/comprovante")
@@ -880,50 +941,49 @@ def _entregar_parcial(db, request, usuario_atual, documento, nivel):
             (item.coordenadas, item.espaco_coordenadas or ESPACO_PDF, item.tipo_entidade)
         )
 
-    caminhos_originais = list(ORIGINAIS_DIR.glob(f"{documento.hash_documento}*"))
-    if not caminhos_originais:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Arquivo original nao encontrado no armazenamento.",
-        )
-
-    # Nenhum item acima do nivel do usuario: nao ha regiao a cobrir, mas
-    # entregamos a versao tarjada. Servir o original aqui vazaria o documento
-    # sempre que o scan nao encontrou nada.
+    # Nenhum item acima do cargo: a versão censurada ainda é obrigatória.
     if not itens_para_cobrir:
-        caminho_censurado = caminho_armazenado(documento, db)
-        registrar(
-            db, request, usuario_atual.user_id, ACAO_VER_PARCIAL,
-            documento=documento, detalhe=f"parcial_nivel{nivel}",
-        )
-        return responder_arquivo(
-            caminho_censurado,
+        return _entregar_censurado(
+            db, request, usuario_atual, documento, ACAO_VER_PARCIAL, f"parcial_nivel{nivel}",
             f"{documento.nome_original}_censurado.pdf",
         )
 
-    # Nao reutilizar PDFs parciais legados sem prova de cobertura. Deriva em
-    # pasta privada exclusiva por requisicao, sem apagar nem alterar os
-    # arquivos existentes. O arquivo temporario so vive ate o envio.
-    pasta = tempfile.TemporaryDirectory(prefix="parcial-", dir=CENSURADOS_DIR)
+    # A derivação usa apenas bytes cuja origem foi verificada. Nenhuma
+    # parcial persistida ou cache legado é reutilizado.
     try:
-        caminho_parcial = get_scanner().gerar_pdf_parcial(
-            file_path=str(caminhos_originais[0]),
-            itens_para_cobrir=itens_para_cobrir,
-            dir_destino=Path(pasta.name),
-            nome_saida="parcial.pdf",
-        )
-        registrar(
-            db, request, usuario_atual.user_id, ACAO_VER_PARCIAL,
-            documento=documento, detalhe=f"parcial_nivel{nivel}",
-        )
-        resposta = responder_arquivo(
-            caminho_parcial,
-            f"{documento.nome_original}_parcial_nivel{nivel}.pdf",
-        )
-        resposta.background = BackgroundTask(pasta.cleanup)
-        return resposta
+        referencia = integridade.referencia_censurada(documento)
+        if integridade.estrita() and referencia is None:
+            raise integridade.IntegridadeInvalida("legado_sem_referencia")
+        if referencia is not None and not integridade.sha_valido(referencia):
+            raise integridade.IntegridadeInvalida("referencia_invalida")
+        origem = integridade.snapshot_original(documento, ORIGINAIS_DIR)
+    except integridade.IntegridadeInvalida as erro:
+        _recusar_integridade(db, request, usuario_atual, documento, ACAO_VER_PARCIAL, erro)
+    try:
+        with origem, tempfile.TemporaryDirectory(prefix="parcial-") as pasta:
+            caminho_parcial = get_scanner().gerar_pdf_parcial(
+                file_path=str(origem.caminho),
+                itens_para_cobrir=itens_para_cobrir,
+                dir_destino=Path(pasta),
+                nome_saida="parcial.pdf",
+            )
+            if Path(caminho_parcial).parent.resolve() != Path(pasta).resolve():
+                raise integridade.IntegridadeInvalida("saida_invalida")
+            snapshot = integridade.Snapshot(Path(caminho_parcial))
+        verificado = integridade.referencia_censurada(documento) is not None
+        try:
+            registrar(
+                db, request, usuario_atual.user_id, ACAO_VER_PARCIAL,
+                documento=documento, detalhe=f"parcial_nivel{nivel}" if verificado else "integridade_legado_nao_verificado",
+            )
+            return _resposta_integridade(snapshot, f"{documento.nome_original}_parcial_nivel{nivel}.pdf",
+                                         verificado=verificado)
+        except Exception:
+            snapshot.fechar()
+            raise
+    except integridade.IntegridadeInvalida as erro:
+        _recusar_integridade(db, request, usuario_atual, documento, ACAO_VER_PARCIAL, erro)
     except NenhumaMascaraAplicavel as exc:
-        pasta.cleanup()
         emitir_operacional("descensura_sem_mascaras", "negado", doc_id=documento.doc_id)
         # O arquivo integral legado permanece acessivel em sua rota propria;
         # nao o usar como substituto sem comprovar cobertura desta derivacao.
@@ -937,7 +997,6 @@ def _entregar_parcial(db, request, usuario_atual, documento, nivel):
             detail="Nao foi possivel validar todas as tarjas da versao parcial.",
         ) from exc
     except Exception as e:
-        pasta.cleanup()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Falha ao gerar a descensura parcial.",
@@ -1018,7 +1077,13 @@ async def upload_documentos_lote(
         hash_arquivo = gerar_hash_arquivo(conteudo)
         nome_arquivo = f"{hash_arquivo}{extensao}"
         caminho_original = ORIGINAIS_DIR / nome_arquivo
-        caminho_original.write_bytes(conteudo)
+        try:
+            integridade.gravar_original(caminho_original, conteudo, hash_arquivo)
+        except integridade.IntegridadeInvalida:
+            emitir_operacional("integridade_ingestao_lote", "negado")
+            itens.append({"nome": nome_seguro, "doc_id": None, "status": STATUS_RECUSADO,
+                          "motivo": "Arquivo original indisponível ou com integridade inválida."})
+            continue
 
         titulo = caminho_nome.stem or nome_seguro
         documento = Documento(
@@ -1150,6 +1215,7 @@ def reprocessar_documento(
         documento.status_processamento = STATUS_AGUARDANDO
         documento.erro_processamento = None
         documento.caminho_storage = ""
+        documento.hash_censurado = None
         documento.cpf_censurados = 0
         db.commit()
         registrar(db, request, usuario_atual.user_id, ACAO_UPLOAD,
@@ -1194,7 +1260,9 @@ def listar_lixeira(db: Session = Depends(get_db), usuario_atual: Usuario = Depen
         db.query(Documento, Equipe)
         .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
         .join(Equipe, Equipe.team_id == UsuarioEquipe.team_id)
+        .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
         .filter(Equipe.team_id.in_(equipes), Documento.ativo.is_(False),
+                Usuario.organizacao_id == Equipe.organizacao_id,
                 Documento.excluido_em.is_not(None), Documento.expurgo_em.is_not(None))
         .order_by(Documento.excluido_em.desc(), Documento.doc_id)
         .all()
@@ -1365,7 +1433,7 @@ async def salvar_documento_censurado(
             file, Path(file.filename or "")
         )
 
-        extensao = caminho_nome.suffix or ".pdf"
+        extensao = caminho_nome.suffix.lower() or ".pdf"
 
         # Gerar hash do arquivo
         hash_arquivo = gerar_hash_arquivo(conteudo_arquivo)
@@ -1378,10 +1446,7 @@ async def salvar_documento_censurado(
         # caso contrario um 403 no meio do loop deixa arquivo orfao no storage.
         vinculos = []
         for team_id in team_ids:
-            usuario_equipe = db.query(UsuarioEquipe).filter(
-                UsuarioEquipe.user_id == usuario_atual.user_id,
-                UsuarioEquipe.team_id == team_id
-            ).first()
+            usuario_equipe = equipe_do_usuario(db, usuario_atual, team_id)
 
             if not usuario_equipe:
                 raise HTTPException(
@@ -1391,8 +1456,11 @@ async def salvar_documento_censurado(
             vinculos.append(usuario_equipe)
 
         # Salvar arquivo
-        with open(caminho_arquivo, "wb") as f:
-            f.write(conteudo_arquivo)
+        try:
+            integridade.gravar_sem_sobrescrever(caminho_arquivo, conteudo_arquivo, hash_arquivo)
+        except integridade.IntegridadeInvalida:
+            emitir_operacional("integridade_ingestao", "negado")
+            raise HTTPException(409, "Arquivo censurado indisponível ou com integridade inválida.") from None
 
         # Salvar documento para cada equipe selecionada
         documentos_criados = []
@@ -1409,6 +1477,7 @@ async def salvar_documento_censurado(
                 nivel_seguranca=nivel_seguranca,
                 chave_criptografica=chave_cripto,
                 hash_documento=hash_arquivo,
+                hash_censurado=hash_arquivo,
                 caminho_storage=str(caminho_arquivo),
                 status_processamento="CONCLUIDO"
             )
@@ -1464,7 +1533,9 @@ async def listar_documentos_equipe(
     documentos = (
         db.query(Documento)
         .join(UsuarioEquipe, UsuarioEquipe.user_team_id == Documento.user_team_id)
-        .filter(UsuarioEquipe.team_id == team_id, Documento.ativo.is_(True))
+        .join(Usuario, Usuario.user_id == UsuarioEquipe.user_id)
+        .filter(UsuarioEquipe.team_id == team_id, Documento.ativo.is_(True),
+                Usuario.organizacao_id == usuario_atual.organizacao_id)
         .order_by(Documento.doc_id)
         .all()
     )
@@ -1501,18 +1572,12 @@ def fabrica_sessao_trabalho() -> Session:
 
 def _original_da_fila(documento: Documento) -> Path | None:
     """Confere a origem por hash registrado, inclusive extensões legadas."""
-    digest = documento.hash_documento
-    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+    try:
+        caminho = integridade.original_exato(documento, ORIGINAIS_DIR)
+        integridade.exigir_hash(caminho, documento.hash_documento)
+        return caminho
+    except integridade.IntegridadeInvalida:
         return None
-    for candidato in sorted(ORIGINAIS_DIR.glob(f"{digest}.*")):
-        if candidato.is_symlink() or candidato.suffix.lower() != ".pdf" or not candidato.is_file():
-            continue
-        try:
-            if gerar_hash_arquivo(candidato.read_bytes()) == digest:
-                return candidato
-        except OSError:
-            continue
-    return None
 
 
 def recuperar_fila() -> None:
@@ -1540,16 +1605,14 @@ def processar_upload_da_fila(doc_id: int, retomar: bool = False) -> None:
             if (documento is None or not documento.ativo or documento.status_processamento not in permitidos
                     or not _documento_do_lote(db, documento)):
                 return
+            novos = []
             try:
                 documento.fila_lote = True
                 documento.status_processamento = "PROCESSANDO"
                 documento.erro_processamento = None
                 documento.caminho_storage = ""
+                documento.hash_censurado = None
                 db.commit()
-                original = _original_da_fila(documento)
-                if original is None:
-                    _marcar_erro_da_fila(db, doc_id, "original_indisponivel")
-                    return
                 equipe = equipe_do_documento(db, documento)
                 if equipe is None:
                     raise ValueError("Vínculo da fila indisponível")
@@ -1561,30 +1624,34 @@ def processar_upload_da_fila(doc_id: int, retomar: bool = False) -> None:
                         db.rollback()
                         _marcar_erro_da_fila(db, doc_id)
                         return
-                    # O scanner legado grava <hash>_tarjado.pdf. Isolamos
-                    # cada tentativa para não sobrescrever PDFs de outras
-                    # equipes, revisões ou documentos com o mesmo original.
-                    with tempfile.TemporaryDirectory(prefix=".fila-", dir=CENSURADOS_DIR) as pasta:
+                    # Mesmo original compartilhado pode mudar entre pedidos;
+                    # o scanner só recebe uma cópia privada conferida.
+                    try:
+                        original = integridade.snapshot_original(documento, ORIGINAIS_DIR)
+                    except integridade.IntegridadeInvalida:
+                        emitir_operacional("integridade_processamento_lote", "negado", doc_id=doc_id)
+                        db.rollback()
+                        _marcar_erro_da_fila(db, doc_id, "original_indisponivel")
+                        return
+                    digest = documento.hash_documento
+                    with original, tempfile.TemporaryDirectory(prefix=".fila-", dir=CENSURADOS_DIR) as pasta:
                         staging = Path(pasta)
-                        get_scanner().scan_and_save(
-                            file_path=str(original), db=db, user_team_id=documento.user_team_id,
+                        resultado = get_scanner().scan_and_save(
+                            file_path=str(original.caminho), db=db, user_team_id=documento.user_team_id,
                             nome_original=documento.nome_original, nivel_seguranca=documento.nivel_seguranca,
                             dir_original=ORIGINAIS_DIR, dir_censurado=staging,
                             niveis=niveis, documento=documento,
                         )
-                        if documento.status_processamento != "CONCLUIDO" or not documento.caminho_storage:
-                            raise ValueError("O scanner não concluiu a saída do lote")
-                        saida = Path(documento.caminho_storage)
-                        if (saida.is_symlink() or not saida.is_file()
-                                or saida.resolve().parent != staging.resolve()):
-                            raise ValueError("Saída da fila fora do diretório da tentativa")
-                        destino = CENSURADOS_DIR / f"{documento.hash_documento}_{doc_id}_{uuid4().hex}_tarjado.pdf"
-                        os.replace(saida, destino)
-                        documento.caminho_storage = str(destino)
+                        if (documento.status_processamento != "CONCLUIDO" or not documento.caminho_storage
+                                or documento.hash_documento != digest or resultado["hash"] != digest):
+                            raise integridade.IntegridadeInvalida("saida_invalida")
+                        novos.append(integridade.instalar_tarjado(
+                            documento, Path(documento.caminho_storage), staging, CENSURADOS_DIR))
                     db.commit()
             except Exception:
                 emitir_operacional("processar_documento_lote", "erro", doc_id=doc_id)
                 db.rollback()
+                _remover_saidas_nao_referenciadas(db, novos)
                 _marcar_erro_da_fila(db, doc_id)
     finally:
         db.close()
@@ -1597,4 +1664,5 @@ def _marcar_erro_da_fila(db: Session, doc_id: int, motivo: str = "falha_processa
         documento.status_processamento = "ERRO"
         documento.erro_processamento = motivo
         documento.caminho_storage = ""
+        documento.hash_censurado = None
     db.commit()
