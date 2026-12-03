@@ -30,3 +30,5 @@ class Documento(Base):
 
     usuario_equipe = relationship("UsuarioEquipe", back_populates="documentos")
     dados_sensiveis = relationship("DadoSensivel", back_populates="documento", cascade="all, delete-orphan")
+
+    solicitacoes_desmascaramento = relationship("SolicitacaoDesmascaramento", cascade="all, delete-orphan")

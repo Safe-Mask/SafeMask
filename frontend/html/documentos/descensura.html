@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="../../css/dashboard.css">
     <link rel="stylesheet" href="../../css/brand.css">
     <link rel="stylesheet" href="../../css/documentos/censurados.css?v=2">
-    <link rel="stylesheet" href="../../css/documentos/descensura.css">
+    <link rel="stylesheet" href="../../css/documentos/descensura.css?v=3">
     <link rel="stylesheet" href="../../css/avisos.css">
 </head>
 <body>
@@ -87,9 +87,28 @@
                         <strong id="metaOriginal">-</strong>
                     </div>
 
+                    <section class="detail-card approval-panel" id="approvalPanel" aria-labelledby="approvalTitle" hidden>
+                        <h4 id="approvalTitle">Aprovação de desmascaramento</h4>
+                        <p id="approvalStatus" role="status" aria-live="polite"></p>
+                        <p id="approvalError" role="alert" hidden></p>
+                        <form id="approvalRequestForm" hidden>
+                            <p>Versão disponível pela matriz: <strong id="approvalVersion">-</strong></p>
+                            <label for="approvalReason">Motivo da solicitação</label>
+                            <select id="approvalReason" required>
+                                <option value="">Selecione um motivo</option>
+                                <option value="verificacao">Verificação</option>
+                                <option value="auditoria">Auditoria</option>
+                                <option value="atividade_autorizada">Atividade autorizada</option>
+                            </select>
+                            <button type="submit" class="ghost-button">Solicitar aprovação</button>
+                        </form>
+                        <button type="button" id="approvalRefresh" class="ghost-button">Atualizar solicitações</button>
+                        <ul id="approvalRequests" aria-label="Solicitações de aprovação"></ul>
+                    </section>
+
                     <div class="modal-actions detail-actions">
                         <button type="button" class="ghost-button" id="openCensoredBtn">Abrir documento censurado</button>
-                        <button type="button" class="cta-censor" id="startRedactionBtn">Iniciar descensura</button>
+                        <button type="button" class="cta-censor" id="startRedactionBtn" disabled>Iniciar descensura</button>
                     </div>
                 </article>
             </section>
@@ -100,7 +119,7 @@
     <script src="../../js/app-shell.js"></script>
     <script src="../../js/config.js?v=2"></script>
     <script src="../../js/avisos.js"></script>
-    <script src="../../js/documentos/descensura.js?v=4"></script>
+    <script src="../../js/documentos/descensura.js?v=5"></script>
     <script src="../../js/brand.js?v=2"></script>
 </body>
 </html>

@@ -12,6 +12,14 @@ const metaSize = document.getElementById('metaSize');
 const metaLevel = document.getElementById('metaLevel');
 const metaStatus = document.getElementById('metaStatus');
 const metaOriginal = document.getElementById('metaOriginal');
+const approvalPanel = document.getElementById('approvalPanel');
+const approvalStatus = document.getElementById('approvalStatus');
+const approvalError = document.getElementById('approvalError');
+const approvalForm = document.getElementById('approvalRequestForm');
+const approvalVersion = document.getElementById('approvalVersion');
+const approvalReason = document.getElementById('approvalReason');
+const approvalRefresh = document.getElementById('approvalRefresh');
+const approvalRequests = document.getElementById('approvalRequests');
 const openCensoredBtn = document.getElementById('openCensoredBtn');
 const startRedactionBtn = document.getElementById('startRedactionBtn');
 
@@ -22,6 +30,21 @@ const storedName = localStorage.getItem('userName') || 'Usuario';
 let previewObjectUrl = null;
 let podeDescensurar = false;
 let podeOriginal = false;
+let approvalMode = 'carregando';
+let approvalData = null;
+let approvalKnown = false;
+let approvalBusy = false;
+let downloadBusy = false;
+
+const approvalUrl = () => `${API_ROOT}/documentos/${docId}/solicitacoes-desmascaramento`;
+const approvalLabels = {
+    pendente: 'Pendente', aprovada: 'Aprovada', recusada: 'Recusada',
+    revogada: 'Revogada', expirada: 'Expirada', invalidada: 'Invalidada',
+};
+const reasonLabels = {
+    verificacao: 'Verificação', auditoria: 'Auditoria', atividade_autorizada: 'Atividade autorizada',
+};
+const actionLabels = { aprovar: 'Aprovar', recusar: 'Recusar', revogar: 'Revogar' };
 
 function escapeHtml(value) {
     return String(value)
@@ -92,6 +115,11 @@ function resetPage(message = 'Selecione um documento permitido para iniciar a de
     metaLevel.textContent = '-';
     metaStatus.textContent = '-';
     metaOriginal.textContent = '-';
+    podeDescensurar = podeOriginal = false;
+    approvalMode = 'carregando';
+    approvalData = null;
+    approvalPanel.hidden = true;
+    startRedactionBtn.disabled = true;
     clearPreviewUrl();
     docPreviewFrame.src = 'about:blank';
     docPreviewFallback.hidden = false;
@@ -100,6 +128,203 @@ function resetPage(message = 'Selecione um documento permitido para iniciar a de
         <p>${escapeHtml(message)}</p>
     `;
 }
+
+function logoutExpired() {
+    window.AppShell?.Sessao?.limpar();
+    localStorage.removeItem('token');
+    window.location.href = '../auth/login.html';
+}
+
+function matrizVersao() {
+    return podeOriginal ? 'original' : (podeDescensurar ? 'parcial' : null);
+}
+
+function versaoAtual() {
+    const versao = matrizVersao();
+    return versao && approvalData?.versao_permitida === versao ? versao : null;
+}
+
+function podeBaixarAgora() {
+    return !approvalBusy && !downloadBusy && podeDescensurar &&
+        (approvalMode === 'livre' ||
+            (approvalMode === 'exigida' && versaoAtual() && approvalData?.pode_baixar === true));
+}
+
+function atualizarBotao() {
+    startRedactionBtn.disabled = !podeBaixarAgora();
+    if (downloadBusy) {
+        startRedactionBtn.textContent = 'Baixando...';
+    } else if (!podeDescensurar) {
+        startRedactionBtn.textContent = 'Sem permissão para descensura';
+    } else if (approvalMode === 'carregando') {
+        startRedactionBtn.textContent = 'Verificando acesso...';
+    } else if (!podeBaixarAgora()) {
+        startRedactionBtn.textContent = 'Descensura indisponível';
+    } else {
+        startRedactionBtn.textContent = podeOriginal ? 'Baixar versão original' : 'Baixar descensura parcial';
+    }
+}
+
+function erroAprovacao(mensagem = '') {
+    approvalError.textContent = mensagem;
+    approvalError.hidden = !mensagem;
+}
+
+function textoErro(status) {
+    return {
+        403: 'A operação não é permitida para seu acesso atual.',
+        404: 'O documento ou a solicitação não está disponível.',
+        409: 'A solicitação mudou ou está ocupada. Confira o estado atualizado.',
+        503: 'O serviço de aprovação está indisponível. Tente novamente mais tarde.',
+    }[status] || 'Não foi possível concluir a operação de aprovação.';
+}
+
+function textoElemento(tag, texto) {
+    const elemento = document.createElement(tag);
+    elemento.textContent = texto;
+    return elemento;
+}
+
+function renderAprovacao() {
+    approvalPanel.hidden = !['exigida', 'indisponivel'].includes(approvalMode);
+    approvalForm.hidden = true;
+    approvalRequests.replaceChildren();
+    approvalRefresh.disabled = approvalBusy;
+    if (approvalMode === 'indisponivel') {
+        approvalStatus.textContent = 'Não foi possível confirmar a política de descensura. Atualize antes de tentar novamente.';
+        docAccessLabel.textContent = 'Descensura indisponível';
+    }
+    if (approvalMode === 'exigida') {
+        metaOriginal.textContent = 'Guardado no servidor; exige cargo e aprovação vigente';
+        const versao = versaoAtual();
+        const autorizado = versao && approvalData?.pode_baixar === true;
+        approvalStatus.textContent = autorizado
+            ? 'Aprovação vigente para sua versão. O servidor revalida a entrega.'
+            : (versao
+                ? 'A descensura requer aprovação de outro líder da equipe.'
+                : 'Sua matriz atual não permite solicitar uma versão. Se seu cargo mudou, reabra o documento.');
+        docAccessLabel.textContent = autorizado ? 'Aprovação vigente' : 'Acesso restrito à versão censurada';
+        approvalVersion.textContent = versao || '-';
+        approvalForm.hidden = !(versao && approvalData?.pode_solicitar === true);
+        for (const controle of approvalForm.elements) controle.disabled = approvalBusy;
+
+        for (const item of approvalData.solicitacoes) {
+            const id = item?.solicitacao_id;
+            if (!Number.isSafeInteger(id) || id <= 0) continue;
+            const li = document.createElement('li');
+            li.append(textoElemento('strong', `Pedido #${id} · ${approvalLabels[item.estado] || 'Estado indisponível'}`));
+            const versaoItem = ['original', 'parcial'].includes(item.versao) ? item.versao : 'não informada';
+            li.append(textoElemento('span', `${item.proprio === true ? 'Seu pedido' : 'Pedido de outro membro'} · versão ${versaoItem}`));
+            li.append(textoElemento('span', `Motivo: ${reasonLabels[item.motivo] || 'Não informado'} · válido até ${formatDate(item.expira_em)}`));
+            const acoes = document.createElement('div');
+            acoes.className = 'approval-actions';
+            for (const acao of ['aprovar', 'recusar', 'revogar']) {
+                if (!Array.isArray(item.acoes_permitidas) || !item.acoes_permitidas.includes(acao)) continue;
+                // Defesa também na UI: só o servidor decide, nunca o cargo em localStorage.
+                if (item.proprio === true && acao !== 'revogar') continue;
+                const botao = textoElemento('button', actionLabels[acao]);
+                botao.type = 'button';
+                botao.className = 'ghost-button';
+                botao.disabled = approvalBusy;
+                botao.title = `${actionLabels[acao]} pedido #${id}`;
+                botao.addEventListener('click', () => decidirAprovacao(item, acao));
+                acoes.append(botao);
+            }
+            li.append(acoes);
+            approvalRequests.append(li);
+        }
+        if (!approvalRequests.children.length) {
+            approvalRequests.append(textoElemento('li', 'Nenhuma solicitação neste documento.'));
+        }
+    }
+    atualizarBotao();
+}
+
+async function carregarAprovacao() {
+    approvalMode = 'carregando';
+    approvalData = null;
+    atualizarBotao();
+    const token = localStorage.getItem('token');
+    if (!token) { logoutExpired(); return; }
+    try {
+        const resposta = await fetch(approvalUrl(), { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+        if (resposta.status === 401) { logoutExpired(); return; }
+        if (resposta.status === 404 && !approvalKnown) {
+            // Backend anterior, sem endpoint. O download continua sob RBAC da API.
+            approvalMode = 'livre';
+        } else if (!resposta.ok) {
+            approvalMode = 'indisponivel';
+            erroAprovacao(textoErro(resposta.status));
+        } else {
+            const dados = await resposta.json();
+            if (typeof dados.aprovacao_exigida !== 'boolean' || !Array.isArray(dados.solicitacoes) ||
+                typeof dados.pode_solicitar !== 'boolean' || typeof dados.pode_baixar !== 'boolean') {
+                throw new Error('Contrato de aprovação indisponível');
+            }
+            approvalKnown = true;
+            approvalData = dados;
+            approvalMode = dados.aprovacao_exigida ? 'exigida' : 'livre';
+        }
+    } catch {
+        approvalMode = 'indisponivel';
+        erroAprovacao('Não foi possível confirmar o estado da aprovação.');
+    }
+    renderAprovacao();
+}
+
+async function alterarAprovacao(url, payload) {
+    if (approvalBusy || approvalMode !== 'exigida') return;
+    const token = localStorage.getItem('token');
+    if (!token) { logoutExpired(); return; }
+    approvalBusy = true;
+    erroAprovacao();
+    renderAprovacao();
+    try {
+        const resposta = await fetch(url, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (resposta.status === 401) { logoutExpired(); return; }
+        if (!resposta.ok) erroAprovacao(textoErro(resposta.status));
+        else approvalReason.value = '';
+    } catch {
+        erroAprovacao('Não foi possível confirmar a operação. Confira o estado atualizado.');
+    } finally {
+        await carregarAprovacao();
+        approvalBusy = false;
+        renderAprovacao();
+    }
+}
+
+async function decidirAprovacao(item, acao) {
+    if (approvalBusy || approvalMode !== 'exigida' ||
+        !item.acoes_permitidas?.includes(acao) || (item.proprio && acao !== 'revogar')) return;
+    const id = item.solicitacao_id;
+    if (!Number.isSafeInteger(id) || !actionLabels[acao]) return;
+    const ok = await confirmar({
+        titulo: `${actionLabels[acao]} solicitação #${id}?`,
+        mensagem: 'A decisão vale somente para a versão permitida pela matriz atual.',
+        confirmar: actionLabels[acao], perigo: acao !== 'aprovar',
+    });
+    if (ok) await alterarAprovacao(`${approvalUrl()}/${id}/decisao`, { acao });
+}
+
+approvalForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const versao = versaoAtual();
+    const motivo = approvalReason.value;
+    if (approvalData?.pode_solicitar === true && versao && Object.hasOwn(reasonLabels, motivo)) {
+        alterarAprovacao(approvalUrl(), { versao, motivo });
+    }
+});
+approvalRefresh.addEventListener('click', async () => {
+    if (approvalBusy) return;
+    approvalBusy = true;
+    erroAprovacao();
+    try { await carregarAprovacao(); }
+    finally { approvalBusy = false; renderAprovacao(); }
+});
 
 async function loadDocument() {
     const token = localStorage.getItem('token');
@@ -150,7 +375,7 @@ async function loadDocument() {
         metaOriginal.textContent = 'Guardado no servidor, aberto só pelo cargo';
 
         podeDescensurar = Boolean(documento.pode_descensurar || documento.pode_descensura_parcial);
-        startRedactionBtn.disabled = !podeDescensurar;
+        startRedactionBtn.disabled = true;
         // A API decide pela matriz de acesso (nivel minimo configuravel).
         podeOriginal = Boolean(documento.pode_descensurar);
         if (podeDescensurar) {
@@ -164,6 +389,8 @@ async function loadDocument() {
         } else {
             startRedactionBtn.textContent = 'Sem permissão para descensura';
         }
+
+        await carregarAprovacao();
 
         clearPreviewUrl();
         docPreviewFallback.hidden = false;
@@ -225,31 +452,29 @@ startRedactionBtn.addEventListener('click', async () => {
         return;
     }
 
-    if (!podeDescensurar) {
-        avisar('Seu cargo e o nível de segurança deste documento não permitem remover a tarja.');
+    if (!podeBaixarAgora()) {
+        avisar('Acesso à descensura indisponível. Confira as permissões e a aprovação.');
         return;
     }
 
     try {
-        startRedactionBtn.disabled = true;
-        startRedactionBtn.textContent = 'Baixando...';
-
-        const response = await fetch(`${API_ROOT}/documentos/${docId}/parcial`, {
+        downloadBusy = true;
+        atualizarBotao();
+        const rota = approvalMode === 'exigida' ? versaoAtual() : 'parcial';
+        const response = await fetch(`${API_ROOT}/documentos/${docId}/${rota}`, {
             headers: {
                 Authorization: `Bearer ${token}`,
             },
         });
 
-        if (response.status === 403) {
-            // O motivo vem da API: cargo ou nivel de seguranca do documento.
-            const corpo = await response.json().catch(() => ({}));
-            avisar(corpo.detail || 'Seu cargo não permite remover a tarja deste documento.');
+        if ([403, 404, 409, 503].includes(response.status)) {
+            avisar(textoErro(response.status));
+            await carregarAprovacao();
             return;
         }
 
         if (response.status === 401) {
-            localStorage.removeItem('token');
-            window.location.href = '../auth/login.html';
+            logoutExpired();
             return;
         }
 
@@ -270,9 +495,8 @@ startRedactionBtn.addEventListener('click', async () => {
         console.error(error);
         avisar('Não foi possível baixar a descensura do documento.');
     } finally {
-        startRedactionBtn.disabled = !podeDescensurar;
-        startRedactionBtn.textContent = !podeDescensurar ? 'Sem permissão para descensura'
-            : (podeOriginal ? 'Baixar versão original' : 'Baixar descensura parcial');
+        downloadBusy = false;
+        atualizarBotao();
     }
 });
 

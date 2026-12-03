@@ -383,3 +383,9 @@ def garantir_schema_retencao(bind=None):
                 condicao = "IF NOT EXISTS " if bind.dialect.name == "postgresql" else ""
                 conn.execute(text(f"ALTER TABLE documentos ADD COLUMN {condicao}{nome} {tipo}"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_documentos_lixeira ON documentos(ativo, expurgo_em)"))
+
+
+def garantir_schema_aprovacoes(bind=None):
+    """009: aprovação adicional, sem alterar registros ou cargos legados."""
+    from app.models.solicitacao_desmascaramento import SolicitacaoDesmascaramento
+    SolicitacaoDesmascaramento.__table__.create(bind=bind if bind is not None else engine, checkfirst=True)

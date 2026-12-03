@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from app.core import (
+    aprovacao_desmascaramento,
     armazenamento,
     comprovante,
     fila,
@@ -699,6 +700,11 @@ def obter_documento_original(
             detail="Seu cargo nao permite acessar a versao original deste documento.",
         )
 
+    with aprovacao_desmascaramento.exigir(db, request, usuario_atual, documento, "original", cargo["nivel"]):
+        return _entregar_original(db, request, usuario_atual, documento)
+
+
+def _entregar_original(db, request, usuario_atual, documento):
     # O original foi salvo como {hash_arquivo}{extensao} em ORIGINAIS_DIR.
     candidatos = list(ORIGINAIS_DIR.glob(f"{documento.hash_documento}*"))
     if not candidatos:
@@ -847,27 +853,14 @@ def obter_documento_parcial(
 
     _exigir_concluido(documento)
 
-    # Quem alcanca o minimo do original (cargo e nivel do documento) recebe
-    # o original integral.
-    if cargo["nivel"] >= nivel_min_original(documento.nivel_seguranca):
-        candidatos = list(ORIGINAIS_DIR.glob(f"{documento.hash_documento}*"))
-        if not candidatos:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Arquivo original nao encontrado no armazenamento.",
-            )
-        caminho = candidatos[0]
-        registrar(
-            db, request, usuario_atual.user_id, ACAO_VER_ORIGINAL,
-            documento=documento, detalhe="original_integral",
-        )
-        return responder_arquivo(
-            caminho,
-            f"{documento.nome_original}_original.pdf",
-        )
+    versao = "original" if cargo["nivel"] >= nivel_min_original(documento.nivel_seguranca) else "parcial"
+    with aprovacao_desmascaramento.exigir(db, request, usuario_atual, documento, versao, cargo["nivel"]):
+        if versao == "original":
+            return _entregar_original(db, request, usuario_atual, documento)
+        return _entregar_parcial(db, request, usuario_atual, documento, cargo["nivel"])
 
-    nivel = cargo["nivel"]
 
+def _entregar_parcial(db, request, usuario_atual, documento, nivel):
     # Itens que devem permanecer cobertos para este nivel de acesso.
     itens = (
         db.query(DadoSensivel)
@@ -1296,6 +1289,7 @@ def excluir_documento(
                 if not livre:
                     raise HTTPException(409, "Armazenamento em manutenção; tente novamente.")
                 documento.hash_versao_lixeira = retencao_documentos.fingerprint_arquivamento(documento, CENSURADOS_DIR)
+                aprovacao_desmascaramento.revogar_documento(db, doc_id)
                 documento.ativo = False
                 documento.excluido_em = retencao_documentos.agora_utc()
                 documento.expurgo_em = documento.excluido_em + timedelta(days=dias)

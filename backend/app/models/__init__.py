@@ -6,6 +6,7 @@ from .instalacao_empresa import InstalacaoEmpresa
 from .log_auditoria import LogAuditoria
 from .organizacao import Organizacao
 from .politica_nivel import PoliticaNivel
+from .solicitacao_desmascaramento import SolicitacaoDesmascaramento
 from .usuario import Usuario
 from .usuario_equipe import UsuarioEquipe
 
@@ -20,6 +21,7 @@ __all__ = [
     "LogAuditoria",
     "Organizacao",
     "PoliticaNivel",
+    "SolicitacaoDesmascaramento",
     "Usuario",
     "UsuarioEquipe",
 ]

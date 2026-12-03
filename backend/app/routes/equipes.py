@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import desc, func, or_
 from sqlalchemy.orm import Session
 
-from app.core import autorizacao, empresa, politica_niveis, tenancy
+from app.core import aprovacao_desmascaramento, autorizacao, empresa, politica_niveis, tenancy
 from app.core.audit import (
     ACAO_ADICIONAR_MEMBRO,
     ACAO_ALTERAR_CARGO,
@@ -653,6 +653,7 @@ def remover_membro(
             ),
         )
 
+    aprovacao_desmascaramento.revogar_vinculo(db, team_id, alvo.user_team_id)
     db.delete(alvo)
     db.commit()
 
@@ -708,6 +709,7 @@ def alterar_cargo_membro(
             detail="A equipe ficaria sem líder. Promova outro membro a líder antes.",
         )
 
+    aprovacao_desmascaramento.revogar_vinculo(db, team_id, alvo.user_team_id)
     alvo.cargo_id = novo_cargo.cargo_id
     db.commit()
 

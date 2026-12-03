@@ -74,7 +74,7 @@ def test_duas_inicializacoes_nao_repetem_etapa(banco):
 def test_boot_da_api_registra_versoes():
     assert _versoes(database.engine) == [
         "001_equipes", "002_documentos", "003_extensao", "004_organizacoes", "005_auditoria", "006_indices",
-        "007_fila", "008_retencao_documentos"
+        "007_fila", "008_retencao_documentos", "009_aprovacoes_desmascaramento"
     ]
 
 

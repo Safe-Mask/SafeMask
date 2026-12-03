@@ -16,6 +16,7 @@ from app.database import (
     corrigir_extensao_documentos,
     engine,
     garantir_indices,
+    garantir_schema_aprovacoes,
     garantir_schema_auditoria,
     garantir_schema_documentos,
     garantir_schema_equipes,
@@ -25,7 +26,7 @@ from app.database import (
 )
 from app.migrations import aplicar
 from app.models.cargo import Cargo
-from app.routes import auditoria, auth, dashboard, documentos, equipes
+from app.routes import aprovacoes, auditoria, auth, dashboard, documentos, equipes
 
 middleware = [
     # Headers primeiro: assim valem tambem para as respostas JSON e para os
@@ -98,6 +99,7 @@ aplicar(
         ("006_indices", garantir_indices),
         ("007_fila", garantir_schema_fila),
         ("008_retencao_documentos", garantir_schema_retencao),
+        ("009_aprovacoes_desmascaramento", garantir_schema_aprovacoes),
     ],
     preparar=lambda: Base.metadata.create_all(bind=engine),
     finalizar=finalizar_boot,
@@ -109,6 +111,7 @@ app.include_router(auth.router)
 app.include_router(dashboard.router)
 app.include_router(equipes.router)
 app.include_router(documentos.router)
+app.include_router(aprovacoes.router)
 app.include_router(auditoria.router)
 
 @app.get("/")

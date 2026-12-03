@@ -63,6 +63,10 @@ ACAO_REVISAR_TARJAS = "revisar_tarjas"
 # Comprovante de anonimizacao baixado (PI-III #217).
 ACAO_GERAR_COMPROVANTE = "gerar_comprovante"
 ACAO_CONVITE_EMPRESA = "convite_empresa"
+ACAO_SOLICITAR_DESMASCARAMENTO = "solicitar_desmascaramento"
+ACAO_APROVAR_DESMASCARAMENTO = "aprovar_desmascaramento"
+ACAO_RECUSAR_DESMASCARAMENTO = "recusar_desmascaramento"
+ACAO_REVOGAR_DESMASCARAMENTO = "revogar_desmascaramento"
 
 # Resultado: "negado" e a recusa por permissao (cargo insuficiente, ou pessoa
 # da mesma organizacao fora da equipe dona do documento). Uma trilha que so
